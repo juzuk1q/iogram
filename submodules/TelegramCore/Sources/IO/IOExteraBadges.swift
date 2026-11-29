@@ -30,10 +30,12 @@ public enum IOExteraProfileType: String, Codable, Equatable, Sendable {
 public struct IOExteraBadge: Codable, Equatable, Sendable {
     public let documentId: Int64
     public let text: String?
+    public let description: String?
 
-    public init(documentId: Int64, text: String?) {
+    public init(documentId: Int64, text: String?, description: String? = nil) {
         self.documentId = documentId
         self.text = text
+        self.description = description
     }
 }
 
@@ -61,6 +63,7 @@ public struct IOExteraBadgeResolved: Equatable, Sendable {
     public let colorRGB: UInt32
     public let documentId: Int64
     public let text: String?
+    public let description: String?
     public let status: IOExteraProfileStatus
     public let number: Int32?
     private let rawPeerId: Int64
@@ -69,10 +72,15 @@ public struct IOExteraBadgeResolved: Equatable, Sendable {
         return PeerId(self.rawPeerId)
     }
 
-    public init(peerId: PeerId, documentId: Int64, text: String?, status: IOExteraProfileStatus, number: Int32?, kind: IOExteraBadgeKind = .standard, colorRGB: UInt32? = nil) {
+    public init(peerId: PeerId, documentId: Int64, text: String?, status: IOExteraProfileStatus, number: Int32?, kind: IOExteraBadgeKind = .standard, colorRGB: UInt32? = nil, description: String? = nil) {
         self.rawPeerId = peerId.toInt64()
         self.documentId = documentId
         self.text = text
+        // Older catalogs and cached profiles publish the description under "text".
+        self.description = [description, text].compactMap { value in
+            let value = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? nil : value
+        }.first
         self.status = status
         self.number = number
         self.kind = kind
@@ -97,8 +105,8 @@ public struct IOExteraBadgeResolved: Equatable, Sendable {
     }
 
     public var tooltipText: String {
-        if let text = self.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return text
+        if let description = self.description {
+            return description
         }
         switch self.status {
         case .developer:
@@ -238,7 +246,8 @@ public final class IOExteraBadges: IOExteraBadgeProvider, @unchecked Sendable {
                 text: badge.text,
                 status: profile.status,
                 number: profile.number,
-                kind: badge.documentId == Self.supporterBadgeDocumentId ? .arrow : .standard
+                kind: badge.documentId == Self.supporterBadgeDocumentId ? .arrow : .standard,
+                description: badge.description
             )
         }
 

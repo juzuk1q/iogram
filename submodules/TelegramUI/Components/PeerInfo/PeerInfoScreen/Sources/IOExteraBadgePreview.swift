@@ -4,7 +4,12 @@ import TelegramCore
 import UIKit
 
 final class IOExteraBadgePreview: SCNView {
-    private static let numbers = NSCache<NSString, UIImage>()
+    private static let numbers: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
 
     private let badge = SCNNode()
     private let tiltNode = SCNNode()
@@ -84,14 +89,23 @@ final class IOExteraBadgePreview: SCNView {
 
         if let number {
             let text = "#\(number)"
-            let plane = SCNPlane(width: 1.16, height: 0.30)
+            // This rectangle stays inside the arrow's reverse face, including its bevel.
+            let plane = SCNPlane(width: kind == .arrow ? 1.28 : 1.60, height: kind == .arrow ? 0.40 : 0.50)
             let label = SCNMaterial()
             label.diffuse.contents = Self.numberTexture(text)
+            label.diffuse.minificationFilter = .linear
+            label.diffuse.magnificationFilter = .linear
+            label.diffuse.mipFilter = .linear
+            label.diffuse.maxAnisotropy = 8
             label.lightingModel = .constant
+            label.isDoubleSided = false
+            label.cullMode = .back
             label.writesToDepthBuffer = false
             plane.materials = [label]
             let labelNode = SCNNode(geometry: plane)
-            labelNode.position = kind == .arrow ? SCNVector3(0.16, 0.28, -0.116) : SCNVector3(0, 0, -0.116)
+            labelNode.position = kind == .arrow ? SCNVector3(0.15, 0.23, -0.116) : SCNVector3(0, 0, -0.116)
+            // Face outward on the reverse. Turning the badge by pi then leaves the text upright,
+            // with a total yaw of 2*pi, so the number is not mirrored.
             labelNode.eulerAngles.y = .pi
             labelNode.renderingOrder = 1
             self.badge.addChildNode(labelNode)
@@ -100,7 +114,7 @@ final class IOExteraBadgePreview: SCNView {
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.usesOrthographicProjection = true
-        camera.camera?.orthographicScale = 2.85
+        camera.camera?.orthographicScale = 1.50
         camera.position = SCNVector3(0, 0, 7)
         scene.rootNode.addChildNode(camera)
         self.pointOfView = camera
@@ -226,22 +240,37 @@ final class IOExteraBadgePreview: SCNView {
         if let image = self.numbers.object(forKey: text as NSString) {
             return image
         }
-        self.numbers.countLimit = 64
-        let size = CGSize(width: 120, height: 31)
+        let size = CGSize(width: 480, height: 150)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
         let image = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let plate = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8), cornerRadius: 28)
+            UIColor(white: 0.035, alpha: 0.94).setFill()
+            plate.fill()
+            UIColor.white.withAlphaComponent(0.20).setStroke()
+            plate.lineWidth = 1.5
+            plate.stroke()
+
+            let availableSize = CGSize(width: size.width - 48, height: size.height - 32)
+            let fontSize = size.height * 0.66
+            let measured = (text as NSString).size(withAttributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+            ])
+            let fit = min(1, min(availableSize.width / max(1, measured.width), availableSize.height / max(1, measured.height)))
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(0.9)
+            shadow.shadowOffset = CGSize(width: 0, height: 2)
+            shadow.shadowBlurRadius = 5
             let value = NSAttributedString(string: text, attributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 18, weight: .bold),
-                .foregroundColor: UIColor.white
+                .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize * fit, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .shadow: shadow
             ])
             let bounds = value.size()
-            let fit = min(1, (size.width - 4) / max(1, bounds.width))
-            renderer.cgContext.translateBy(x: size.width / 2, y: size.height / 2)
-            renderer.cgContext.scaleBy(x: fit, y: fit)
-            value.draw(at: CGPoint(x: -bounds.width / 2, y: -bounds.height / 2))
+            renderer.cgContext.setAllowsAntialiasing(true)
+            value.draw(at: CGPoint(x: (size.width - bounds.width) / 2, y: (size.height - bounds.height) / 2))
         }
-        self.numbers.setObject(image, forKey: text as NSString)
+        self.numbers.setObject(image, forKey: text as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
         return image
     }
 }

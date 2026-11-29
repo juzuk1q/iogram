@@ -8,7 +8,52 @@ import Camera
 import os
 
 var roundVideoCaptureFrameRate: Double {
-    return (UserDefaults.standard.object(forKey: "io.roundVideo60Fps") as? Bool ?? true) ? 60.0 : 30.0
+    return !ProcessInfo.processInfo.isLowPowerModeEnabled && (UserDefaults.standard.object(forKey: "io.roundVideo60Fps") as? Bool ?? true) ? 60.0 : 30.0
+}
+
+
+// Prefer a virtual rear camera so selecting an optical level preserves the input.
+func roundVideoRearCameraDevices() -> [AVCaptureDevice] {
+    let types: [AVCaptureDevice.DeviceType] = [
+        .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera,
+        .builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera
+    ]
+    let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back).devices
+    return devices.sorted { lhs, rhs in
+        return (types.firstIndex(of: lhs.deviceType) ?? types.count) < (types.firstIndex(of: rhs.deviceType) ?? types.count)
+    }
+}
+
+func roundVideoNeutralZoomFactor(for device: AVCaptureDevice) -> CGFloat {
+    if let wideIndex = device.constituentDevices.firstIndex(where: { $0.deviceType == .builtInWideAngleCamera }),
+       wideIndex > 0, device.virtualDeviceSwitchOverVideoZoomFactors.indices.contains(wideIndex - 1) {
+        return CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors[wideIndex - 1].doubleValue)
+    }
+    return 1.0
+}
+
+func roundVideoPhysicalLensLevel(for format: AVCaptureDevice.Format, wideFormat: AVCaptureDevice.Format) -> CGFloat {
+    let wideField = CGFloat(wideFormat.videoFieldOfView) * .pi / 360.0
+    let lensField = CGFloat(format.videoFieldOfView) * .pi / 360.0
+    guard lensField > 0, wideField > 0 else {
+        return 1.0
+    }
+    return max(0.1, (tan(wideField) / tan(lensField) * 10.0).rounded() / 10.0)
+}
+
+func roundVideoRearLensLevels(device: AVCaptureDevice, availableDevices: [AVCaptureDevice]) -> [CGFloat] {
+    let neutral = roundVideoNeutralZoomFactor(for: device)
+    if !device.constituentDevices.isEmpty {
+        return ([1.0] + device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) })
+            .map { ($0 / neutral * 10.0).rounded() / 10.0 }
+            .sorted()
+    }
+    guard let wide = availableDevices.first(where: { $0.deviceType == .builtInWideAngleCamera }) else {
+        return [1.0]
+    }
+    return availableDevices.filter { $0.constituentDevices.isEmpty }.map {
+        roundVideoPhysicalLensLevel(for: $0.activeFormat, wideFormat: wide.activeFormat)
+    }.sorted()
 }
 
 // Clamp in duration space to keep rates such as 59.94 at their exact supported boundary.
@@ -73,9 +118,33 @@ private func selectRoundVideoCaptureFormat(
     requiresMultiCam: Bool,
     preferStabilization: Bool,
     preferMediumProfile: Bool,
-    maximumProfile: RoundVideoCaptureProfile = .high
+    maximumProfile: RoundVideoCaptureProfile = .high,
+    position: AVCaptureDevice.Position = .back
 ) -> Int? {
     let targetFps = roundVideoCaptureFrameRate
+    if position == .front {
+        let targetShortSide: Int32 = maximumProfile == .vga ? 480 : 1080
+        let eligible = candidates.indices.filter {
+            candidates[$0].isNV12 && min(candidates[$0].width, candidates[$0].height) >= 480
+                && (!requiresMultiCam || candidates[$0].supportsMultiCam)
+                && candidates[$0].frameRateRanges.contains { $0.lowerBound <= targetFps }
+        }
+        return eligible.min { lhsIndex, rhsIndex in
+            let lhs = candidates[lhsIndex]
+            let rhs = candidates[rhsIndex]
+            let lhsFps = (lhs.frameRateRanges.filter { $0.lowerBound <= targetFps }.map { min(targetFps, $0.upperBound) }.max() ?? 0).rounded()
+            let rhsFps = (rhs.frameRateRanges.filter { $0.lowerBound <= targetFps }.map { min(targetFps, $0.upperBound) }.max() ?? 0).rounded()
+            if lhsFps != rhsFps {
+                return lhsFps > rhsFps
+            }
+            let lhsDistance = abs(min(lhs.width, lhs.height) - targetShortSide)
+            let rhsDistance = abs(min(rhs.width, rhs.height) - targetShortSide)
+            if lhsDistance != rhsDistance {
+                return lhsDistance < rhsDistance
+            }
+            return Int64(lhs.width) * Int64(lhs.height) < Int64(rhs.width) * Int64(rhs.height)
+        }
+    }
     var eligible = candidates.indices.filter { index in
         let candidate = candidates[index]
         guard let profile = candidate.profile, profile.rawValue >= maximumProfile.rawValue else {
@@ -166,7 +235,8 @@ func roundVideoCaptureFormat(
     for device: AVCaptureDevice,
     requiresMultiCam: Bool,
     mode: NeoCameraImpl.RoundVideoMode,
-    maximumProfile: RoundVideoCaptureProfile = .high
+    maximumProfile: RoundVideoCaptureProfile = .high,
+    log: ((String) -> Void)? = nil
 ) -> AVCaptureDevice.Format? {
     let formats = device.formats
     let candidates = formats.map { format -> RoundVideoCaptureFormatCandidate in
@@ -199,7 +269,9 @@ func roundVideoCaptureFormat(
             let fmtDims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
             let fmtRanges = format.videoSupportedFrameRateRanges.map { "\($0.minFrameRate)-\($0.maxFrameRate)" }.joined(separator: ",")
-            os_log("%{public}@", type: .info, "FrontFormat[\(idx)]: \(fmtDims.width)x\(fmtDims.height) sub=\(subtype) ranges=[\(fmtRanges)] multiCam=\(format.isMultiCamSupported) hdr=\(format.isVideoHDRSupported) centerStage=\(format.isCenterStageSupported)")
+            let message = "FrontFormat[\(idx)]: \(fmtDims.width)x\(fmtDims.height) sub=\(subtype) ranges=[\(fmtRanges)] multiCam=\(format.isMultiCamSupported) hdr=\(format.isVideoHDRSupported) centerStage=\(format.isCenterStageSupported)"
+            os_log("%{public}@", type: .info, message)
+            log?(message)
         }
     }
 
@@ -208,7 +280,8 @@ func roundVideoCaptureFormat(
         requiresMultiCam: requiresMultiCam,
         preferStabilization: mode != .vga && device.position == .back,
         preferMediumProfile: device.position == .front,
-        maximumProfile: mode == .vga ? .vga : maximumProfile
+        maximumProfile: mode == .vga ? .vga : maximumProfile,
+        position: device.position
     ) else {
         return nil
     }
@@ -216,6 +289,8 @@ func roundVideoCaptureFormat(
     let dims = CMVideoFormatDescriptionGetDimensions(selected.formatDescription)
     let ranges = selected.videoSupportedFrameRateRanges.map { "\($0.minFrameRate)-\($0.maxFrameRate)" }.joined(separator: ",")
     os_log("roundVideoCaptureFormat: pos=%{public}d dims=%{public}dx%{public}d targetFps=%.1f ranges=[%{public}@]", type: .info, device.position.rawValue, dims.width, dims.height, roundVideoCaptureFrameRate, ranges)
+    let duration = roundVideoFrameDuration(roundVideoCaptureFrameRate, format: selected)
+    log?("selectRoundVideoCaptureFormat: device=\(device.deviceType.rawValue) pos=\(device.position.rawValue) dims=\(dims.width)x\(dims.height) requestedFps=\(roundVideoCaptureFrameRate) selectedFps=\(duration.map { 1.0 / $0.seconds } ?? 0) ranges=[\(ranges)] lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
     return selected
 }
 

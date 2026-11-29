@@ -326,9 +326,6 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
             guard let controller = self.getController(), let camera = controller.camera else {
                 return
             }
-            guard case .none = controller.cameraState.recording else {
-                return
-            }
             let currentTimestamp = CACurrentMediaTime()
             if let lastFlipTimestamp = self.lastFlipTimestamp, currentTimestamp - lastFlipTimestamp < 1.0 {
                 return
@@ -336,6 +333,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
             self.lastFlipTimestamp = currentTimestamp
             
             let isFrontCamera = controller.cameraState.position == .back
+            controller.node.preparePositionChangeAnimation()
             camera.togglePosition()
                                     
             self.hapticFeedback.impact(.veryLight)
@@ -626,7 +624,6 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
                     )
                 }
                 
-                let isFlipAllowed = component.cameraState.recording == .none
                 let flipButtonBackground = flipButtonBackground.update(
                     component: GlassBackgroundComponent(
                         size: CGSize(width: 40.0, height: 40.0),
@@ -645,7 +642,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
                             component: AnyComponent(
                                 Image(
                                     image: state.image(.flip, theme: environment.theme),
-                                    tintColor: environment.theme.chat.inputPanel.panelControlColor.withMultipliedAlpha(isFlipAllowed ? 1.0 : 0.35),
+                                    tintColor: environment.theme.chat.inputPanel.panelControlColor,
                                     size: CGSize(width: 30.0, height: 30.0)
                                 )
                             )
@@ -919,6 +916,8 @@ public class VideoMessageCameraScreen: ViewController {
         fileprivate let zoomControlView = IOVideoZoomControlView()
         fileprivate let previewContainerContentView: UIView
         private var previewSnapshotView: UIView?
+        private var positionSnapshotView: UIView?
+        private var positionChangeStarted = false
         private var previewBlurView: BlurView
         
         fileprivate var mainPreviewView: CameraSimplePreviewView
@@ -1064,6 +1063,14 @@ public class VideoMessageCameraScreen: ViewController {
             self.zoomControlView.zoomChanged = { [weak self] scale in
                 self?.camera?.setZoomScale(scale)
             }
+            self.zoomControlView.zoomButtonSelected = { [weak self] scale in
+                guard let self else { return }
+                if mode != nil {
+                    self.camera?.rampZoom(scale, rate: 4.0)
+                } else {
+                    self.camera?.setZoomScale(scale)
+                }
+            }
             self.zoomControlView.requestLayout = { [weak self] in
                 self?.requestUpdateLayout(transition: .immediate)
             }
@@ -1166,8 +1173,9 @@ public class VideoMessageCameraScreen: ViewController {
                 queue: Queue.mainQueue(),
                 camera.flashMode,
                 camera.position,
-                camera.zoomState
-            ).startStrict(next: { [weak self] flashMode, position, zoomState in
+                camera.zoomState,
+                camera.modeChange
+            ).startStrict(next: { [weak self] flashMode, position, zoomState, modeChange in
                 guard let self else {
                     return
                 }
@@ -1184,8 +1192,13 @@ public class VideoMessageCameraScreen: ViewController {
                 }
                 self.cameraState = self.cameraState.updatedPosition(position).updatedFlashMode(flashMode)
                 
-                if positionChanged && !self.cameraState.isDualCameraEnabled {
-                    self.animatePositionChange()
+                if !self.cameraState.isDualCameraEnabled {
+                    if case .position = modeChange {
+                        self.preparePositionChangeAnimation()
+                        self.positionChangeStarted = true
+                    } else if case .none = modeChange, self.positionChangeStarted {
+                        self.animatePositionChange()
+                    }
                 }
                 
                 if positionChanged || flashModeChanged || zoomLevelsChanged {
@@ -1194,6 +1207,7 @@ public class VideoMessageCameraScreen: ViewController {
             })
             
             camera.focus(at: CGPoint(x: 0.5, y: 0.5), autoFocus: true)
+            camera.setZoomScale(self.controller?.initialZoom ?? 1.0)
             camera.startCapture()
             
             self.camera = camera
@@ -1262,31 +1276,31 @@ public class VideoMessageCameraScreen: ViewController {
             self.previewContainerView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.25, removeOnCompletion: false)
         }
         
-        private func animatePositionChange() {
-            if let snapshotView = self.mainPreviewView.snapshotView(afterScreenUpdates: false) {
-                self.previewContainerContentView.insertSubview(snapshotView, belowSubview: self.progressView)
-                self.previewSnapshotView = snapshotView
-                
-                let action = { [weak self] in
-                    guard let self else {
-                        return
-                    }
-                    UIView.animate(withDuration: 0.2, animations: {
-                        self.previewSnapshotView?.alpha = 0.0
-                    }, completion: { [weak self] _ in
-                        self?.previewSnapshotView?.removeFromSuperview()
-                        self?.previewSnapshotView = nil
-                    })
-                }
-                
-                Queue.mainQueue().after(1.0) {
-                    action()
-                }
-                
-                self.requestUpdateLayout(transition: .immediate)
+        fileprivate func preparePositionChangeAnimation() {
+            guard self.positionSnapshotView == nil,
+                  let snapshot = self.mainPreviewView.snapshotView(afterScreenUpdates: false) else { return }
+            self.previewContainerContentView.insertSubview(snapshot, belowSubview: self.progressView)
+            self.positionSnapshotView = snapshot
+            self.positionChangeStarted = false
+            Queue.mainQueue().after(2.0) { [weak self, weak snapshot] in
+                guard let self, let snapshot, self.positionSnapshotView === snapshot else { return }
+                self.animatePositionChange()
             }
         }
-        
+
+        private func animatePositionChange() {
+            self.positionChangeStarted = false
+            guard let snapshot = self.positionSnapshotView else { return }
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.0 : 0.18, animations: {
+                snapshot.alpha = 0.0
+            }, completion: { [weak self, weak snapshot] _ in
+                snapshot?.removeFromSuperview()
+                if self?.positionSnapshotView === snapshot {
+                    self?.positionSnapshotView = nil
+                }
+            })
+        }
+
         func pauseCameraCapture() {
             self.mainPreviewView.isEnabled = false
             self.additionalPreviewView.isEnabled = false
@@ -1397,7 +1411,10 @@ public class VideoMessageCameraScreen: ViewController {
         
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             let result = super.hitTest(point, with: event)
-            
+            if let result, result.isDescendant(of: self.zoomControlView) {
+                return result
+            }
+
             // The preview is claimed by its *bounding square*, while only the inscribed circle is
             // visible - `previewContainerContentView` clips to a corner radius. The component host is a
             // full-screen sibling above `previewContainerView`, and when the keyboard is up the container
@@ -1613,12 +1630,14 @@ public class VideoMessageCameraScreen: ViewController {
                 self.didAppear()
             }
 
-            var backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: controller.inputPanelFrame.0.minY))
-            let actualBackgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: layout.size.height))
-            if backgroundFrame.maxY < layout.size.height - 100.0 && (layout.inputHeight ?? 0.0).isZero && !controller.inputPanelFrame.1 && layout.additionalInsets.bottom.isZero {
-                backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: layout.size.height - layout.intrinsicInsets.bottom - controller.inputPanelFrame.0.height - 8.0))
+            let bottomInset = max(layout.insets(options: .input).bottom, layout.additionalInsets.bottom)
+            var panelTop = layout.size.height - bottomInset - controller.inputPanelFrame.0.height
+            if controller.inputPanelFrame.1 && (layout.inputHeight ?? 0.0).isZero && layout.additionalInsets.bottom.isZero {
+                panelTop = min(panelTop, controller.inputPanelFrame.0.minY)
             }
-                        
+            let backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: max(0, panelTop)))
+            let actualBackgroundFrame = CGRect(origin: .zero, size: layout.size)
+
             transition.setPosition(view: self.backgroundView, position: actualBackgroundFrame.center)
             transition.setBounds(view: self.backgroundView, bounds: CGRect(origin: .zero, size: actualBackgroundFrame.size))
             
@@ -1647,10 +1666,12 @@ public class VideoMessageCameraScreen: ViewController {
                 }
             } else {
                 previewFrame = CGRect(origin: CGPoint(x: previewBandInsets.left + floorToScreenPixels((previewBandWidth - previewSide) / 2.0), y: max(layout.statusBarHeight ?? 0.0 + 24.0, availableHeight * 0.4 - previewSide / 2.0)), size: CGSize(width: previewSide, height: previewSide))
-                // iPhone Duo: the folded screen is too short for the phone placement above a keyboard.
-                if layout.reservedCorners != .none {
-                    previewFrame = videoMessageCameraPreviewFrameAbovePanel(frame: previewFrame, bandMinX: previewBandInsets.left, bandMaxX: layout.size.width - previewBandInsets.right, topY: max(layout.statusBarHeight ?? 0.0, layout.safeInsets.top) + 12.0, panelTop: backgroundFrame.maxY)
-                }
+                // Keep both the circle and the optical controls above the moving input panel.
+                previewFrame = videoMessageCameraPreviewFrameAbovePanel(
+                    frame: previewFrame, bandMinX: previewBandInsets.left, bandMaxX: layout.size.width - previewBandInsets.right,
+                    topY: max(layout.statusBarHeight ?? 0.0, layout.safeInsets.top) + 12.0, panelTop: backgroundFrame.maxY,
+                    bottomSpacing: self.zoomControlView.preferredSize.height + 32.0
+                )
             }
             if !self.animatingIn {
                 transition.setFrame(view: self.previewContainerView, frame: previewFrame)
@@ -1696,6 +1717,7 @@ public class VideoMessageCameraScreen: ViewController {
             
             self.previewBlurView.frame = previewBounds
             self.previewSnapshotView?.center = previewBounds.center
+            self.positionSnapshotView?.center = previewBounds.center
             self.loadingView.update(size: previewBounds.size, transition: .immediate)
             
             let componentSize = self.componentHost.update(
@@ -1937,7 +1959,12 @@ public class VideoMessageCameraScreen: ViewController {
     }
     
     fileprivate weak var chatNode: ASDisplayNode?
+    public static var rearCameraZoomLevels: [CGFloat] {
+        return RoundVideoCameraRouter.rearCameraZoomLevels
+    }
+
     public let initialPosition: Camera.Position
+    public let initialZoom: CGFloat
     
     public init(
         context: AccountContext,
@@ -1945,6 +1972,7 @@ public class VideoMessageCameraScreen: ViewController {
         allowLiveUpload: Bool,
         viewOnceAvailable: Bool,
         initialPosition: Camera.Position = .front,
+        initialZoom: CGFloat = 1.0,
         inputPanelFrame: (CGRect, Bool),
         chatNode: ASDisplayNode?,
         completion: @escaping (EnqueueMessage?, Bool?, Int32?, Int32?) -> Void
@@ -1954,6 +1982,7 @@ public class VideoMessageCameraScreen: ViewController {
         self.allowLiveUpload = allowLiveUpload
         self.viewOnceAvailable = viewOnceAvailable
         self.initialPosition = initialPosition
+        self.initialZoom = initialZoom
         Logger.shared.log("CameraNeo", "VideoMessageCameraScreen.init: initialPosition=\(initialPosition.rawValue)")
         self.inputPanelFrame = inputPanelFrame
         self.chatNode = chatNode
@@ -2481,6 +2510,7 @@ private final class VideoMessageSendMessageContextPreview: UIView, ChatSendMessa
 final class IOVideoZoomControlView: UIView {
     var usesCameraZoomState = false
     var zoomChanged: ((CGFloat) -> Void)?
+    var zoomButtonSelected: ((CGFloat) -> Void)?
     var requestLayout: (() -> Void)?
 
     private let pillView = UIView()
@@ -2596,7 +2626,7 @@ final class IOVideoZoomControlView: UIView {
     @objc private func levelTapped(_ sender: UIButton) {
         guard sender.tag >= 0 && sender.tag < self.levels.count else { return }
         let selected = CGFloat(self.levels[sender.tag])
-        self.zoomChanged?(selected)
+        (self.zoomButtonSelected ?? self.zoomChanged)?(selected)
         guard !self.usesCameraZoomState else {
             return
         }

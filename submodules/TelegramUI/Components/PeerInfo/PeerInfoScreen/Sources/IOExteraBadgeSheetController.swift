@@ -25,6 +25,9 @@ public final class IOExteraBadgeSheetController: ViewController {
     private let artworkDisposables = DisposableSet()
     private let badgeActivity = MetaDisposable()
     private var badgePreview: IOExteraBadgePreview?
+    private var badgeDescriptionView: IOExteraBadgeDescriptionView?
+    private var lastBadgeLayout: ContainerViewLayout?
+    public var dismissed: (() -> Void)?
     private let badgePillView = UIView()
     private let badgePillGradient = CAGradientLayer()
     private let badgePillLabel = UILabel()
@@ -113,6 +116,15 @@ public final class IOExteraBadgeSheetController: ViewController {
         )
         self.badgePreview = preview
         self.scrollView.addSubview(preview)
+        if self.badge.description != nil {
+            let descriptionView = IOExteraBadgeDescriptionView(context: self.context, badge: self.badge, peerTitle: self.peerTitle)
+            descriptionView.contentSizeChanged = { [weak self] in
+                guard let self, let layout = self.lastBadgeLayout else { return }
+                self.containerLayoutUpdated(layout, transition: .immediate)
+            }
+            self.badgeDescriptionView = descriptionView
+            self.scrollView.addSubview(descriptionView)
+        }
         if self.badge.kind == .standard {
             let id = self.badge.documentId
             self.artworkDisposables.add((self.context.engine.stickers.resolveInlineStickers(fileIds: [id])
@@ -288,6 +300,7 @@ public final class IOExteraBadgeSheetController: ViewController {
 
     override public func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        self.dismissed?()
         self.badgeActivity.set(nil)
         self.badgePreview?.setVisible(false)
     }
@@ -334,6 +347,7 @@ public final class IOExteraBadgeSheetController: ViewController {
 
     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
+        self.lastBadgeLayout = layout
 
         self.dimView.frame = CGRect(origin: .zero, size: layout.size)
 
@@ -343,7 +357,8 @@ public final class IOExteraBadgeSheetController: ViewController {
 
         self.closeCircleButton.frame = CGRect(x: 12.0, y: 12.0, width: 44.0, height: 44.0)
 
-        let starsHeight: CGFloat = 156.0
+        let badgeSide = floor(maxCardWidth * 0.64)
+        let starsHeight = badgeSide + 40.0
         self.starsView.frame = CGRect(x: 0.0, y: 0.0, width: maxCardWidth, height: starsHeight)
         for subview in self.starsView.subviews {
             let rx = CGFloat(subview.tag / 1000) / 1000.0
@@ -353,10 +368,15 @@ public final class IOExteraBadgeSheetController: ViewController {
         }
 
         var y: CGFloat = 24.0
-        let badgeSide: CGFloat = 132.0
         let badgeSize = CGSize(width: badgeSide, height: badgeSide)
         self.badgePreview?.frame = CGRect(x: floor((maxCardWidth - badgeSize.width) / 2.0), y: y, width: badgeSize.width, height: badgeSize.height)
         y += badgeSize.height + 10.0
+
+        if let descriptionView = self.badgeDescriptionView {
+            let descriptionSize = descriptionView.sizeThatFits(CGSize(width: innerWidth, height: .greatestFiniteMagnitude))
+            descriptionView.frame = CGRect(x: sideInset, y: y, width: descriptionSize.width, height: descriptionSize.height)
+            y += descriptionSize.height + 12.0
+        }
 
         if !self.badgePillView.isHidden {
             let pillTextSize = self.badgePillLabel.sizeThatFits(CGSize(width: innerWidth, height: 30.0))

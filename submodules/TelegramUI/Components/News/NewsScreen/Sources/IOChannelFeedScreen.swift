@@ -45,6 +45,7 @@ public final class IOChannelFeedScreen: ViewController {
     private var didSeeRefreshLoading = false
     private var visible = false
     private var lastPostCount = 0
+    private var needsInitialTopPosition = true
     private var skeleton: (CGFloat, NewsSkeletonModelRow)?
 
     private var isRussian: Bool { self.presentation.strings.baseLanguageCode == "ru" }
@@ -107,6 +108,7 @@ public final class IOChannelFeedScreen: ViewController {
 
     override public func loadDisplayNode() {
         self.displayNode = ASDisplayNode()
+        self.list.coreList.stacksFromBottom = false
         self.displayNode.view.addSubview(self.list)
         self.displayNode.view.addSubview(self.tabsScrollView)
         self.tabsScrollView.showsHorizontalScrollIndicator = false
@@ -194,6 +196,7 @@ public final class IOChannelFeedScreen: ViewController {
         self.messages = [:]
         self.expandedPosts = []
         self.lastPostCount = 0
+        self.needsInitialTopPosition = true
         self.pullArmed = false
         self.unreadCount = 0
         if self.isNodeLoaded {
@@ -233,6 +236,8 @@ public final class IOChannelFeedScreen: ViewController {
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         self.visible = true
+        self.needsInitialTopPosition = true
+        self.updateRows()
         self.allowsHistoryRequests.set(true)
         if self.list.coreList.reachedLoadedEdges.contains(.bottom) {
             self.loadOlderIfNeeded()
@@ -361,7 +366,14 @@ public final class IOChannelFeedScreen: ViewController {
             })]
         }
         self.list.setShowsSkeleton(isLoading, revealCascades: false, theme: self.presentation.theme, rowLayout: skeleton)
-        self.list.update(size: layout.size, insets: insets, items: items, scrollTo: nil, anchorMode: .preserveVisibleContent, animatesInsertions: false, transition: .immediate)
+        let scrollTo: CoreListScrollTarget?
+        if self.needsInitialTopPosition && postCount > 0 {
+            scrollTo = CoreListScrollTarget(index: 0, pointOffset: 0)
+            self.needsInitialTopPosition = false
+        } else {
+            scrollTo = nil
+        }
+        self.list.update(size: layout.size, insets: insets, items: items, scrollTo: scrollTo, anchorMode: .preserveVisibleContent, animatesInsertions: false, transition: .immediate)
         if postCount > self.lastPostCount {
             Queue.mainQueue().async { [weak self] in
                 guard let self, self.list.coreList.reachedLoadedEdges.contains(.bottom) else { return }

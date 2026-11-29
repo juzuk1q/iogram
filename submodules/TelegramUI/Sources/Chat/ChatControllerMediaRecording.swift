@@ -176,7 +176,7 @@ extension ChatControllerImpl {
                     isBot = true
                 }
                 
-                let presentRecorder: (Camera.Position) -> Void = { [weak self] initialPosition in
+                let presentRecorder: (Camera.Position, CGFloat) -> Void = { [weak self] initialPosition, initialZoom in
                     guard let self else {
                         return
                     }
@@ -186,6 +186,7 @@ extension ChatControllerImpl {
                         allowLiveUpload: allowLiveUpload,
                         viewOnceAvailable: viewOnceAvailable,
                         initialPosition: initialPosition,
+                        initialZoom: initialZoom,
                         inputPanelFrame: (currentInputPanelFrame, self.chatDisplayNode.inputNode != nil),
                         chatNode: self.chatDisplayNode.historyNode,
                         completion: { [weak self] message, silentPosting, scheduleTime, repeatPeriod in
@@ -254,7 +255,7 @@ extension ChatControllerImpl {
                 if IOCoreConfig.current.askRoundVideoCameraBeforeRecording {
                     let presentationData = self.presentationData
                     let isRu = presentationData.strings.baseLanguageCode == "ru"
-                    let actionSheet = ActionSheetController(presentationData: presentationData)
+                    let actionSheet = ActionSheetController(presentationData: presentationData, allowInputInset: true)
                     let resolvedSelection = Atomic<Bool>(value: false)
                     let cancelPicker: () -> Void = { [weak self] in
                         guard let self else {
@@ -270,44 +271,46 @@ extension ChatControllerImpl {
                             }
                         })
                     }
-                    let selectCamera: (Camera.Position) -> Void = { [weak self, weak actionSheet] position in
+                    let selectCamera: (Camera.Position, CGFloat) -> Void = { [weak self, weak actionSheet] position, zoom in
                         guard let self else {
                             return
                         }
-                        let _ = resolvedSelection.swap(true)
+                        guard !resolvedSelection.swap(true) else { return }
                         self.videoCameraPickerController = nil
                         actionSheet?.dismissAnimated()
                         if self.beginMediaRecordingRequestId != requestId {
                             self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
                         }
-                        presentRecorder(position)
+                        presentRecorder(position, zoom)
                     }
                     actionSheet.dismissed = { _ in
                         if !resolvedSelection.with({ $0 }) {
                             cancelPicker()
                         }
                     }
-                    actionSheet.setItemGroups([
-                        ActionSheetItemGroup(items: [
-                            ActionSheetButtonItem(title: isRu ? "Основная камера" : "Rear Camera", color: .accent, action: {
-                                selectCamera(.back)
-                            }),
-                            ActionSheetButtonItem(title: isRu ? "Фронтальная камера" : "Front Camera", color: .accent, action: {
-                                selectCamera(.front)
-                            })
-                        ]),
-                        ActionSheetItemGroup(items: [
-                            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                let _ = resolvedSelection.swap(true)
-                                actionSheet?.dismissAnimated()
-                                cancelPicker()
-                            })
-                        ])
-                    ])
+                    var items: [ActionSheetItem] = [
+                        ActionSheetButtonItem(title: isRu ? "Фронтальная камера" : "Front Camera", color: .accent, action: {
+                            selectCamera(.front, 1.0)
+                        })
+                    ]
+                    for zoom in VideoMessageCameraScreen.rearCameraZoomLevels {
+                        let value = abs(zoom - zoom.rounded()) < 0.01 ? String(Int(zoom.rounded())) : String(format: "%.1f", Double(zoom))
+                        let title = (isRu ? "Основная камера" : "Rear Camera") + " · " + value + "×"
+                        items.append(ActionSheetButtonItem(title: title, color: .accent, action: {
+                            selectCamera(.back, zoom)
+                        }))
+                    }
+                    items.append(ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
+                        guard !resolvedSelection.swap(true) else { return }
+                        actionSheet?.dismissAnimated()
+                        cancelPicker()
+                    }))
+                    // A single group keeps Cancel above the keyboard too.
+                    actionSheet.setItemGroups([ActionSheetItemGroup(items: items)])
                     self.videoCameraPickerController = actionSheet
                     self.present(actionSheet, in: .window(.root))
                 } else {
-                    presentRecorder(.front)
+                    presentRecorder(.front, 1.0)
                 }
             }
         }

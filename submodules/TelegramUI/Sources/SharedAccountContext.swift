@@ -315,6 +315,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     private var experimentalUISettingsDisposable: Disposable?
     private var ioSettingsDisposable: Disposable?
     private var ioBadgesForegroundDisposable: Disposable?
+    private weak var ioBadgePresentationController: ViewController?
+    private var ioBadgePresentationPending = false
     
     public var presentGlobalController: (ViewController, Any?) -> Void = { _, _ in }
     public var presentCrossfadeController: () -> Void = {}
@@ -2158,14 +2160,37 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     }
 
     public func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved) {
+        guard !self.ioBadgePresentationPending, self.ioBadgePresentationController == nil else {
+            return
+        }
+        self.ioBadgePresentationPending = true
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: badge.peerId))
         |> deliverOnMainQueue).start(next: { [weak self] peer in
             guard let self else {
                 return
             }
+            self.ioBadgePresentationPending = false
             let presentation = self.currentPresentationData.with { $0 }
             let title = peer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder) ?? badge.tooltipTitle
-            self.mainWindow?.presentInGlobalOverlay(IOExteraBadgeSheetController(context: context, peerTitle: title, badge: badge, isSelf: badge.peerId == context.account.peerId, presentationData: presentation))
+            if badge.description != nil && badge.kind != .arrow && badge.number == nil {
+                let controller = IOExteraBadgeDescriptionController(context: context, badge: badge, peerTitle: title)
+                controller.dismissed = { [weak self, weak controller] in
+                    if self?.ioBadgePresentationController === controller {
+                        self?.ioBadgePresentationController = nil
+                    }
+                }
+                self.ioBadgePresentationController = controller
+                self.mainWindow?.presentInGlobalOverlay(controller)
+            } else {
+                let controller = IOExteraBadgeSheetController(context: context, peerTitle: title, badge: badge, isSelf: badge.peerId == context.account.peerId, presentationData: presentation)
+                controller.dismissed = { [weak self, weak controller] in
+                    if self?.ioBadgePresentationController === controller {
+                        self?.ioBadgePresentationController = nil
+                    }
+                }
+                self.ioBadgePresentationController = controller
+                self.mainWindow?.presentInGlobalOverlay(controller)
+            }
         })
     }
 
