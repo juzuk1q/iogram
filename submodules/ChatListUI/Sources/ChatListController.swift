@@ -413,14 +413,6 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     )
                     
-                    self.primaryContext?.rightButton = NavigationBarComponent.Button(id: "compose",
-                        content: .icon(imageName: "Chat List/ComposeIcon"),
-                        tint: .accent,
-                        action: { [weak self] _ in
-                            self?.composePressed()
-                        }
-                    )
-                    
                     //let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.DialogList_Title, style: .plain, target: nil, action: nil)
                     //backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
                     //self.navigationItem.backBarButtonItem = backBarButtonItem
@@ -2804,7 +2796,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 }
                 if hasEmptyMark {
                     if let componentView = self.chatListHeaderView() {
-                        if let rightButtonView = componentView.rightButtonViews["compose"] {
+                        if let rightButtonView = componentView.rightButtonViews["chatActions"] {
                             let absoluteFrame = rightButtonView.convert(rightButtonView.bounds, to: self.view)
                             let text: String = self.presentationData.strings.ChatList_EmptyListTooltip
                             
@@ -6887,6 +6879,19 @@ private func chatListHeaderOverflowInfo(strings: PresentationStrings) -> [AnyHas
     ]
 }
 
+private struct ChatListMenuAction {
+    let id: String
+    let title: String
+    let icon: String
+    let handler: () -> Void
+
+    func makeAction() -> UIAction {
+        return UIAction(title: self.title, image: UIImage(systemName: self.icon), identifier: UIAction.Identifier(rawValue: self.id)) { _ in
+            self.handler()
+        }
+    }
+}
+
 private final class ChatListLocationContext {
     let context: AccountContext
     let location: ChatListControllerLocation
@@ -7391,23 +7396,38 @@ private final class ChatListLocationContext {
             if case .chatList(.root) = self.location {
                 isRoot = true
                 
-                if isReorderingTabs {
-                    self.rightButton = NavigationBarComponent.Button(id: "done",
-                        content: .text(title: presentationData.strings.Common_Done, isBold: true),
-                        action: { [weak self] _ in
-                            self?.parentController?.editPressed()
+                let strings = presentationData.strings
+                var actions = [
+                    ChatListMenuAction(id: "compose", title: strings.Compose_NewMessage, icon: "square.and.pencil", handler: { [weak self] in
+                        self?.parentController?.composePressed()
+                    })
+                ]
+                if storyPostingAvailable {
+                    actions.append(ChatListMenuAction(id: "story", title: strings.StoryFeed_AddStory, icon: "plus.circle", handler: { [weak self] in
+                        guard let parent = self?.parentController else { return }
+                        if parent.chatListHeaderView()?.storyPeerListView()?.isLiveStreaming == true {
+                            parent.displayContinueLiveStream()
+                        } else {
+                            parent.openStoryCamera(fromList: false, sourceView: parent.chatListHeaderView()?.rightButtonViews["chatActions"])
                         }
-                    )
-                } else {
-                    self.rightButton = NavigationBarComponent.Button(id: "compose",
-                        content: .icon(imageName: "Chat List/ComposeIcon"),
-                        tint: .accent,
-                        action: { [weak self] _ in
-                            self?.parentController?.composePressed()
-                        }
+                    }))
+                }
+                actions.append(ChatListMenuAction(id: "feed", title: strings.baseLanguageCode == "ru" ? "Лента" : "Feed", icon: "newspaper", handler: { [weak self] in
+                    guard let self, let controller = self.context.sharedContext.makeIOChannelFeedController(context: self.context) else { return }
+                    (self.parentController?.navigationController as? NavigationController)?.pushViewController(controller)
+                }))
+                actions.append(ChatListMenuAction(id: "proxy", title: strings.SocksProxySetup_Title, icon: "shield", handler: { [weak self] in
+                    guard let self else { return }
+                    (self.parentController?.navigationController as? NavigationController)?.pushViewController(self.context.sharedContext.makeProxySettingsController(context: self.context))
+                }))
+                if let image = UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)) {
+                    self.rightButton = NavigationBarComponent.Button(
+                        id: "chatActions", content: .image(image.withRenderingMode(.alwaysTemplate)), staysInRow: true,
+                        action: { _ in }, accessibilityLabel: strings.Common_More,
+                        menu: UIMenu(children: actions.map { $0.makeAction() })
                     )
                 }
-                
+
                 if isReorderingTabs {
                     self.leftButton = NavigationBarComponent.Button(id: "done",
                         content: .text(title: presentationData.strings.Common_Done, isBold: true),
@@ -7433,24 +7453,7 @@ private final class ChatListLocationContext {
                     }
                 }
                 
-                if storyPostingAvailable {
-                    self.storyButton = NavigationBarComponent.Button(id: "story",
-                        content: .icon(imageName: "Chat List/AddStoryIcon"),
-                        action: { [weak self] sourceView in
-                            guard let self, let parentController = self.parentController else {
-                                return
-                            }
-                            
-                            if let componentView = parentController.chatListHeaderView(), let storyPeerListView = componentView.storyPeerListView(), storyPeerListView.isLiveStreaming {
-                                parentController.displayContinueLiveStream()
-                            } else {
-                                parentController.openStoryCamera(fromList: false, sourceView: sourceView)
-                            }
-                        }
-                    )
-                } else {
-                    self.storyButton = nil
-                }
+                self.storyButton = nil
             } else {
                 let parentController = self.parentController
                 self.rightButton = NavigationBarComponent.Button(id: "more",
@@ -7487,41 +7490,10 @@ private final class ChatListLocationContext {
                 titleContent = NetworkStatusTitle(text: defaultTitle, activity: false, hasProxy: isRoot && hasProxy, connectsViaProxy: connectsViaProxy, isPasscodeSet: isRoot && isPasscodeSet, isManuallyLocked: isRoot && isManuallyLocked, peerStatus: peerStatus)
             }
             
-            if titleContent.hasProxy {
-                let proxyStatus: ChatTitleProxyStatus
-                if titleContent.connectsViaProxy {
-                    proxyStatus = titleContent.activity ? .connecting : .connected
-                } else {
-                    proxyStatus = .available
-                }
-                
-                // The shield's state for VoiceOver, in the proxy list's own status words.
-                let proxyAccessibilityValue: String
-                switch proxyStatus {
-                case .connecting:
-                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_ProxyStatusConnecting
-                case .connected:
-                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_ProxyStatusConnected
-                case .available:
-                    proxyAccessibilityValue = presentationData.strings.SocksProxySetup_TypeNone
-                }
-                self.proxyButton = NavigationBarComponent.Button(id: "proxy",
-                    content: .custom(AnyComponent(ChatListProxyButtonComponent(theme: presentationData.theme, status: proxyStatus))),
-                    action: { [weak self] _ in
-                        guard let self, let parentController = self.parentController else {
-                            return
-                        }
-                        (parentController.navigationController as? NavigationController)?.pushViewController(self.context.sharedContext.makeProxySettingsController(context: self.context))
-                    },
-                    accessibilityValue: proxyAccessibilityValue
-                )
-                
-                titleContent.hasProxy = false
-                titleContent.connectsViaProxy = false
-            } else {
-                self.proxyButton = nil
-            }
-            
+            self.proxyButton = nil
+            titleContent.hasProxy = false
+            titleContent.connectsViaProxy = false
+
             self.chatListTitle = titleContent
             
             if case .chatList(.root) = self.location, checkProxy {
@@ -7535,8 +7507,8 @@ private final class ChatListLocationContext {
                         }
                     }
                     self.parentController?.present(tooltipController, in: .window(.root), with: TooltipControllerPresentationArguments(sourceViewAndRect: { [weak self] in
-                        if let strongSelf = self, let titleView = strongSelf.parentController?.self.findTitleView(), let rect = titleView.proxyButtonFrame {
-                            return (titleView, rect.insetBy(dx: 0.0, dy: -4.0))
+                        if let button = self?.parentController?.chatListHeaderView()?.rightButtonViews["chatActions"] {
+                            return (button, button.bounds.insetBy(dx: 0.0, dy: -4.0))
                         }
                         return nil
                     }))

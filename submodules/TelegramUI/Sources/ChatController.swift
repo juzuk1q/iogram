@@ -3,6 +3,7 @@ import UIKit
 import Postbox
 import SwiftSignalKit
 import Display
+import Camera
 import AsyncDisplayKit
 import TelegramCore
 import SafariServices
@@ -410,7 +411,8 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     var audioRecorderStatusDisposable: Disposable?
     
     var videoRecorderValue: VideoMessageCameraScreen?
-    weak var videoCameraPickerController: ActionSheetController?
+    weak var videoCameraPickerController: ViewController?
+    var lastRoundVideoCameraPosition: Camera.Position = .front
     var videoRecorder = Promise<VideoMessageCameraScreen?>()
     var videoRecorderDisposable: Disposable?
     
@@ -7852,6 +7854,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     
     override public func loadDisplayNode() {
         self.loadDisplayNodeImpl()
+        NotificationCenter.default.addObserver(self, selector: #selector(self.editedAppearanceDidChange), name: IOSettings.editedAppearanceDidChange, object: nil)
         self.galleryPresentationContext.view = self.view
         self.galleryPresentationContext.controllersUpdated = { [weak self] _ in
             guard let self else {
@@ -7861,6 +7864,19 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         }
     }
     
+    @objc private func editedAppearanceDidChange() {
+        let history = self.chatDisplayNode.historyNode
+        var ids: [MessageId] = []
+        history.forEachItemNode { node in
+            if let item = (node as? ChatMessageItemView)?.item {
+                ids.append(item.message.id)
+            }
+        }
+        for id in ids {
+            history.requestMessageUpdate(id)
+        }
+    }
+
     override public func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         self.forwardSideListAppearance(.willAppear, animated: animated)

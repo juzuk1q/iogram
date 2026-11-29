@@ -218,6 +218,7 @@ final class NavigationBarContentView: UIView {
                 isEnabled: button.isEnabled,
                 pressed: button.action,
                 contextAction: button.contextAction,
+                menu: button.menu,
                 borrowsNode: self.borrowsNodes
             )),
             environment: {

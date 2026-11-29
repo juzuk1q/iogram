@@ -120,9 +120,12 @@ final class CameraDevice {
     }
     
     func transaction(_ device: AVCaptureDevice, update: (AVCaptureDevice) -> Void) {
-        if let _ = try? device.lockForConfiguration() {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             update(device)
-            device.unlockForConfiguration()
+        } catch {
+            Logger.shared.log("Camera", "lockForConfiguration failed: device=\(device.deviceType.rawValue) error=\(error.localizedDescription)")
         }
     }
     
@@ -276,21 +279,23 @@ final class CameraDevice {
     }
     
     func setZoomDelta(_ zoomDelta: CGFloat) {
-        guard let device = self.videoDevice else {
+        guard let device = self.videoDevice, zoomDelta.isFinite, zoomDelta > 0 else {
             return
         }
         self.transaction(device) { device in
             let target = device.videoZoomFactor * zoomDelta
+            device.cancelVideoZoomRamp()
             device.videoZoomFactor = self.clampedZoomFactor(target, for: device)
         }
     }
     
     func setZoomScale(_ zoomScale: CGFloat) {
-        guard let device = self.videoDevice else {
+        guard let device = self.videoDevice, zoomScale.isFinite, zoomScale > 0 else {
             return
         }
         self.transaction(device) { device in
             let target = device.neutralZoomFactor * zoomScale
+            device.cancelVideoZoomRamp()
             device.videoZoomFactor = self.clampedZoomFactor(target, for: device)
         }
     }
@@ -308,12 +313,14 @@ final class CameraDevice {
         }
     }
 
-    func rampZoom(_ zoomLevel: CGFloat, rate: CGFloat) {
-        guard let device = self.videoDevice else {
+    func rampZoom(_ zoomLevel: CGFloat, rate: CGFloat, relativeToNeutral: Bool = false) {
+        guard let device = self.videoDevice, zoomLevel.isFinite, rate.isFinite, rate > 0 else {
             return
         }
         self.transaction(device) { device in
-            let target = self.clampedZoomFactor(zoomLevel, for: device)
+            let factor = relativeToNeutral ? zoomLevel * device.neutralZoomFactor : zoomLevel
+            let target = self.clampedZoomFactor(factor, for: device)
+            device.cancelVideoZoomRamp()
             device.ramp(toVideoZoomFactor: target, withRate: Float(rate))
         }
     }

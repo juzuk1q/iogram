@@ -633,6 +633,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
     
     var scrolledToIndex: ((MessageHistoryScrollToSubject, Bool) -> Void)?
     var scrolledToSomeIndex: (() -> Void)?
+    var beganUserDragging: (() -> Void)?
     var beganDragging: (() -> Void)?
     
     private let hasVisiblePlayableItemNodesPromise = ValuePromise<Bool>(false, ignoreRepeated: true)
@@ -1228,6 +1229,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
             self.isInteractivelyScrollingValue = true
             self.isInteractivelyScrollingPromise.set(true)
             //self.pinToTopStableId = nil
+            self.beganUserDragging?()
             self.beganDragging?()
         }
 

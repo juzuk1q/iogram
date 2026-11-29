@@ -255,60 +255,38 @@ extension ChatControllerImpl {
                 if IOCoreConfig.current.askRoundVideoCameraBeforeRecording {
                     let presentationData = self.presentationData
                     let isRu = presentationData.strings.baseLanguageCode == "ru"
-                    let actionSheet = ActionSheetController(presentationData: presentationData, allowInputInset: true)
-                    let resolvedSelection = Atomic<Bool>(value: false)
-                    let cancelPicker: () -> Void = { [weak self] in
-                        guard let self else {
-                            return
-                        }
+                    guard let initialAnchor = self.chatDisplayNode.roundVideoPickerAnchor() else {
+                        presentRecorder(.front, 1.0)
+                        return
+                    }
+                    let picker = RoundVideoCameraPickerController(
+                        isDark: presentationData.theme.overallDarkAppearance,
+                        isRussian: isRu,
+                        position: self.lastRoundVideoCameraPosition,
+                        rearLevels: VideoMessageCameraScreen.rearCameraZoomLevels,
+                        initialAnchor: initialAnchor,
+                        source: { [weak self] in self?.chatDisplayNode.roundVideoPickerAnchor() }
+                    )
+                    picker.completion = { [weak self] selection in
+                        guard let self else { return }
                         self.videoCameraPickerController = nil
-                        self.beginMediaRecordingRequestId += 1
-                        self.lockMediaRecordingRequestId = nil
-                        self.recorderFeedback = nil
-                        self.updateChatPresentationInterfaceState(animated: true, interactive: true, {
-                            $0.updatedInputTextPanelState { panelState in
-                                return panelState.withUpdatedMediaRecordingState(nil)
+                        if let (position, zoom) = selection {
+                            self.lastRoundVideoCameraPosition = position
+                            if self.beginMediaRecordingRequestId != requestId {
+                                self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
                             }
-                        })
-                    }
-                    let selectCamera: (Camera.Position, CGFloat) -> Void = { [weak self, weak actionSheet] position, zoom in
-                        guard let self else {
-                            return
-                        }
-                        guard !resolvedSelection.swap(true) else { return }
-                        self.videoCameraPickerController = nil
-                        actionSheet?.dismissAnimated()
-                        if self.beginMediaRecordingRequestId != requestId {
-                            self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
-                        }
-                        presentRecorder(position, zoom)
-                    }
-                    actionSheet.dismissed = { _ in
-                        if !resolvedSelection.with({ $0 }) {
-                            cancelPicker()
+                            presentRecorder(position, zoom)
+                        } else {
+                            self.beginMediaRecordingRequestId += 1
+                            self.lockMediaRecordingRequestId = nil
+                            self.recorderFeedback = nil
+                            self.updateChatPresentationInterfaceState(animated: true, interactive: true, {
+                                $0.updatedInputTextPanelState { $0.withUpdatedMediaRecordingState(nil) }
+                            })
                         }
                     }
-                    var items: [ActionSheetItem] = [
-                        ActionSheetButtonItem(title: isRu ? "Фронтальная камера" : "Front Camera", color: .accent, action: {
-                            selectCamera(.front, 1.0)
-                        })
-                    ]
-                    for zoom in VideoMessageCameraScreen.rearCameraZoomLevels {
-                        let value = abs(zoom - zoom.rounded()) < 0.01 ? String(Int(zoom.rounded())) : String(format: "%.1f", Double(zoom))
-                        let title = (isRu ? "Основная камера" : "Rear Camera") + " · " + value + "×"
-                        items.append(ActionSheetButtonItem(title: title, color: .accent, action: {
-                            selectCamera(.back, zoom)
-                        }))
-                    }
-                    items.append(ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                        guard !resolvedSelection.swap(true) else { return }
-                        actionSheet?.dismissAnimated()
-                        cancelPicker()
-                    }))
-                    // A single group keeps Cancel above the keyboard too.
-                    actionSheet.setItemGroups([ActionSheetItemGroup(items: items)])
-                    self.videoCameraPickerController = actionSheet
-                    self.present(actionSheet, in: .window(.root))
+                    self.videoCameraPickerController = picker
+                    self.present(picker, in: .window(.root))
                 } else {
                     presentRecorder(.front, 1.0)
                 }

@@ -323,9 +323,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
         
         private var lastFlipTimestamp: Double?
         func togglePosition() {
-            guard let controller = self.getController(), let camera = controller.camera else {
-                return
-            }
+            guard let controller = self.getController() else { return }
             let currentTimestamp = CACurrentMediaTime()
             if let lastFlipTimestamp = self.lastFlipTimestamp, currentTimestamp - lastFlipTimestamp < 1.0 {
                 return
@@ -333,6 +331,11 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
             self.lastFlipTimestamp = currentTimestamp
             
             let isFrontCamera = controller.cameraState.position == .back
+            guard let camera = controller.camera else {
+                controller.updateCameraState({ $0.updatedPosition(isFrontCamera ? .front : .back) }, transition: .easeInOut(duration: 0.2))
+                self.hapticFeedback.impact(.veryLight)
+                return
+            }
             controller.node.preparePositionChangeAnimation()
             camera.togglePosition()
                                     
@@ -994,7 +997,7 @@ public class VideoMessageCameraScreen: ViewController {
                 mode = .hdLanczos
             }
             if let mode {
-                self.cameraImpl = RoundVideoCameraRouter(roundVideoMode: mode, log: { message in
+                self.cameraImpl = RoundVideoCameraRouter(roundVideoMode: mode, initialPosition: controller.initialPosition, initialZoom: controller.initialZoom, log: { message in
                     Logger.shared.log("CameraNeo", message)
                 })
             } else {
@@ -1059,17 +1062,11 @@ public class VideoMessageCameraScreen: ViewController {
             self.view.addSubview(self.containerView)
             
             self.containerView.addSubview(self.previewContainerView)
-            self.zoomControlView.usesCameraZoomState = mode != nil
             self.zoomControlView.zoomChanged = { [weak self] scale in
                 self?.camera?.setZoomScale(scale)
             }
             self.zoomControlView.zoomButtonSelected = { [weak self] scale in
-                guard let self else { return }
-                if mode != nil {
-                    self.camera?.rampZoom(scale, rate: 4.0)
-                } else {
-                    self.camera?.setZoomScale(scale)
-                }
+                self?.camera?.rampZoom(scale, rate: 4.0)
             }
             self.zoomControlView.requestLayout = { [weak self] in
                 self?.requestUpdateLayout(transition: .immediate)
@@ -1153,7 +1150,7 @@ public class VideoMessageCameraScreen: ViewController {
             guard self.camera == nil else {
                 return
             }
-            Logger.shared.log("CameraNeo", "setupCamera: cameraState.position=\(self.cameraState.position.rawValue) isDual=\(self.cameraState.isDualCameraEnabled)")
+            Logger.shared.log("CameraNeo", "setupCamera: engine=\(type(of: self.cameraImpl)) initialPosition=\(self.controller?.initialPosition.rawValue ?? -1) configuration.position=\(self.cameraState.position.rawValue) isDual=\(self.cameraState.isDualCameraEnabled)")
             
             let camera = self.cameraImpl.makeCamera(
                 configuration: Camera.Configuration(
@@ -1207,7 +1204,9 @@ public class VideoMessageCameraScreen: ViewController {
             })
             
             camera.focus(at: CGPoint(x: 0.5, y: 0.5), autoFocus: true)
-            camera.setZoomScale(self.controller?.initialZoom ?? 1.0)
+            if self.cameraImpl is LegacyCameraImpl, let controller = self.controller, self.cameraState.position == controller.initialPosition {
+                camera.setZoomScale(controller.initialZoom)
+            }
             camera.startCapture()
             
             self.camera = camera
@@ -2508,7 +2507,6 @@ private final class VideoMessageSendMessageContextPreview: UIView, ChatSendMessa
 }
 
 final class IOVideoZoomControlView: UIView {
-    var usesCameraZoomState = false
     var zoomChanged: ((CGFloat) -> Void)?
     var zoomButtonSelected: ((CGFloat) -> Void)?
     var requestLayout: (() -> Void)?
@@ -2627,13 +2625,6 @@ final class IOVideoZoomControlView: UIView {
         guard sender.tag >= 0 && sender.tag < self.levels.count else { return }
         let selected = CGFloat(self.levels[sender.tag])
         (self.zoomButtonSelected ?? self.zoomChanged)?(selected)
-        guard !self.usesCameraZoomState else {
-            return
-        }
-        self.currentZoom = selected
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-            self.updateSelectionVisuals()
-        }
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -2656,10 +2647,6 @@ final class IOVideoZoomControlView: UIView {
             let next = min(maxZ, max(minZ, self.panStartZoom * pow(maxZ / minZ, normalizedDelta)))
             let zoom = min(maxZ, max(minZ, (next * 10.0).rounded() / 10.0))
             self.zoomChanged?(zoom)
-            if !self.usesCameraZoomState {
-                self.currentZoom = zoom
-                self.updateSelectionVisuals()
-            }
         case .ended, .cancelled, .failed:
             self.isScrubbing = false
             UIView.animate(withDuration: 0.18, animations: {

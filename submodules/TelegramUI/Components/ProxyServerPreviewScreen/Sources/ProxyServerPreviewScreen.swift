@@ -349,7 +349,7 @@ private final class ProxyServerPreviewSheetContent: CombinedComponent {
                     case .checking:
                         statusText = strings.SocksProxySetup_ProxyStatusChecking
                         statusColor = tableTextColor
-                    case .notAvailable:
+                    case .notAvailable, .timedOut:
                         statusText = strings.SocksProxySetup_ProxyStatusUnavailable
                         statusColor = environment.theme.list.itemDestructiveColor
                     }

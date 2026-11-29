@@ -54,6 +54,7 @@ final class CameraNeo: NSObject, CameraProtocol {
     private var deliveredFrameCount: Int = 0
     private var deliveredFpsWindowStart: CFTimeInterval = 0.0
     private var singleMediaPosition: Camera.Position
+    private var singleMediaInputIdentity: ObjectIdentifier?
     private var recordingOrientation: AVCaptureVideoOrientation = .portrait
     private let frontDigitalZoom = Atomic<Float>(value: 1.0)
     private let backDigitalZoom = Atomic<Float>(value: 1.0)
@@ -238,16 +239,20 @@ final class CameraNeo: NSObject, CameraProtocol {
     }
 
     func togglePosition() {
-        let currentPosition = self.positionValue.with { $0 }
-        self.setPosition(currentPosition == .front ? .back : .front)
+        self.enqueuePositionChange(to: nil)
     }
 
     func setPosition(_ position: Camera.Position) {
+        self.enqueuePositionChange(to: position)
+    }
+
+    private func enqueuePositionChange(to requestedPosition: Camera.Position?) {
         self.sessionQueue.async { [weak self] in
             guard let self, self.isConfigured, !self.isInvalidated else {
                 return
             }
             let previousPosition = self.positionValue.with { $0 }
+            let position = requestedPosition ?? (previousPosition == .front ? .back : .front)
             guard previousPosition != position else {
                 return
             }
@@ -295,18 +300,18 @@ final class CameraNeo: NSObject, CameraProtocol {
 
     func setZoomScale(_ zoomScale: CGFloat) {
         self.sessionQueue.async { [weak self] in
-            self?.applyZoomScale(zoomScale)
+            self?.applyZoomScale(zoomScale, canSwitchBackLens: false)
         }
     }
 
-    private func applyZoomScale(_ zoomScale: CGFloat, rampRate: Float? = nil) {
+    private func applyZoomScale(_ zoomScale: CGFloat, rampRate: Float? = nil, canSwitchBackLens: Bool = true) {
         dispatchPrecondition(condition: .onQueue(self.sessionQueue))
         guard self.isConfigured, !self.isInvalidated, zoomScale.isFinite else {
             return
         }
         let position = self.positionValue.with { $0 }
         let scale = min(self.currentMaxZoom, max(CGFloat(self.zoomLevels.first ?? 1.0), zoomScale))
-        if position == .back, !self.useMultiCam,
+        if canSwitchBackLens, position == .back, !self.useMultiCam,
            let capture = self.backLensCaptures.last(where: { $0.level <= scale + 0.01 }),
            self.backDevice !== capture.device {
             self.switchBackLens(to: capture.device, zoomFactor: scale / capture.level)
@@ -315,9 +320,14 @@ final class CameraNeo: NSObject, CameraProtocol {
             return
         }
         let baseFactor = self.zoomBaseFactor(for: device)
-        let requested = scale * baseFactor
+        var requested = scale * baseFactor
+        if let stop = device.virtualDeviceSwitchOverVideoZoomFactors.first(where: {
+            abs(CGFloat($0.doubleValue) - requested) < 0.0001
+        }) {
+            requested = CGFloat(stop.doubleValue)
+        }
         let hardwareTarget = self.clampedZoom(requested, device: device)
-        self.withLockedDevice(device) { device in
+        let zoomApplied = self.withLockedDevice(device) { device in
             device.cancelVideoZoomRamp()
             if let rampRate {
                 device.ramp(toVideoZoomFactor: hardwareTarget, withRate: rampRate)
@@ -325,11 +335,12 @@ final class CameraNeo: NSObject, CameraProtocol {
                 device.videoZoomFactor = hardwareTarget
             }
         }
+        guard zoomApplied else { return }
         let digitalZoom = max(1.0, requested / hardwareTarget)
         self.applyDigitalZoom(digitalZoom, position: position)
         self.publishZoom(device: device)
         let now = CACurrentMediaTime()
-        if now - self.lastZoomLogTimestamp >= 0.25 {
+        if rampRate != nil || now - self.lastZoomLogTimestamp >= 0.25 {
             self.lastZoomLogTimestamp = now
             self.log?("zoom: device=\(device.deviceType.rawValue) pos=\(device.position.rawValue) requested=\(scale) hardware=\(device.videoZoomFactor) target=\(hardwareTarget) digital=\(digitalZoom)")
         }
@@ -564,7 +575,9 @@ final class CameraNeo: NSObject, CameraProtocol {
             guard let self, self.isConfigured, !self.isInvalidated else {
                 return
             }
+            let targetFps = min(fps, roundVideoCaptureFrameRate)
             let previousZoom = self.currentZoom
+            var formatChanged = false
             self.session.beginConfiguration()
             if self.useMultiCam {
                 if let backDevice = self.backDevice, let backVideoInput = self.backVideoInput {
@@ -573,22 +586,24 @@ final class CameraNeo: NSObject, CameraProtocol {
                 if let frontDevice = self.frontDevice, let frontVideoInput = self.frontVideoInput {
                     self.configureFrameRate(fps, device: frontDevice, input: frontVideoInput)
                 }
-            } else if let activeDevice = self.activeDevice, let singleVideoInput = self.singleVideoInput {
-                let zoom = activeDevice.videoZoomFactor
-                if let format = roundVideoCaptureFormat(for: activeDevice, requiresMultiCam: false, mode: self.roundVideoMode, log: self.log) {
-                    let _ = self.applyCaptureFormat(format, device: activeDevice, zoomFactor: zoom)
+            } else if let device = self.activeDevice, let input = self.singleVideoInput {
+                let supportedFps = roundVideoFrameDuration(targetFps, format: device.activeFormat).map { 1.0 / $0.seconds } ?? 0.0
+                if supportedFps < targetFps - 0.1,
+                   let format = roundVideoCaptureFormat(for: device, requiresMultiCam: false, mode: self.roundVideoMode, targetFps: targetFps, log: self.log),
+                   format != device.activeFormat {
+                    formatChanged = self.applyCaptureFormat(format, device: device, zoomFactor: device.videoZoomFactor)
                 }
-                self.configureFrameRate(min(fps, roundVideoCaptureFrameRate), device: activeDevice, input: singleVideoInput)
+                self.configureFrameRate(targetFps, device: device, input: input)
             }
             self.session.commitConfiguration()
-            self.configureVideoStabilization()
-            if let device = self.activeDevice, let input = self.singleVideoInput {
-                self.configureFrameRate(min(fps, roundVideoCaptureFrameRate), device: device, input: input, updateInputOverride: false)
+            if formatChanged, let device = self.activeDevice, let input = self.singleVideoInput {
+                self.configureVideoStabilization()
+                self.configureFrameRate(targetFps, device: device, input: input, updateInputOverride: false)
                 if device.position == .back { self.updateBackLensCaptures(device: device) }
                 self.updateZoomLimits(for: device)
-                self.applyZoomScale(previousZoom)
+                self.applyZoomScale(previousZoom, canSwitchBackLens: false)
             }
-            self.logCaptureState(reason: "power/frame rate changed")
+            self.logCaptureState(reason: "power/frame rate changed formatChanged=\(formatChanged)")
         }
     }
 
@@ -609,7 +624,7 @@ final class CameraNeo: NSObject, CameraProtocol {
             guard let self else {
                 return
             }
-            self.applyZoomScale(self.currentZoom * zoomDelta)
+            self.applyZoomScale(self.currentZoom * zoomDelta, canSwitchBackLens: false)
         }
     }
 
@@ -709,15 +724,16 @@ final class CameraNeo: NSObject, CameraProtocol {
         let audioConfigured = !self.configuration.audio || self.configureAudio()
         self.session.commitConfiguration()
         self.configureVideoStabilization()
-        if videoConfigured && !self.useMultiCam, let activeDevice = self.activeDevice, let singleVideoInput = self.singleVideoInput {
-            videoConfigured = self.configureCaptureFormat(device: activeDevice)
-            self.configureFrameRate(roundVideoCaptureFrameRate, device: activeDevice, input: singleVideoInput, updateInputOverride: false)
+        if videoConfigured && !self.useMultiCam, let input = self.singleVideoInput {
+            videoConfigured = self.configureFrameRate(roundVideoCaptureFrameRate, device: input.device, input: input, updateInputOverride: false)
+            let inputIdentity = ObjectIdentifier(input)
+            self.mediaQueue.async { [weak self] in
+                self?.singleMediaInputIdentity = inputIdentity
+            }
         }
         if videoConfigured && self.useMultiCam {
             videoConfigured = self.configureSupportedMultiCamCosts()
         }
-        self.logCaptureState(reason: "configured")
-
         self.isConfigured = videoConfigured && audioConfigured
         let initializationStatus: CaptureInitializationStatus
         if !videoConfigured {
@@ -728,7 +744,7 @@ final class CameraNeo: NSObject, CameraProtocol {
             initializationStatus = .ready
         }
         let _ = self.captureInitializationStatus.modify { _ in initializationStatus }
-        self.log?("configureSession: videoConfigured=\(videoConfigured) posValue=\(self.positionValue.with { $0 }.rawValue) activeDevicePos=\(self.activeDevice?.position.rawValue ?? -1) singleMediaPos=\(self.singleMediaPosition.rawValue) initStatus=\(String(describing: initializationStatus))")
+        self.log?("configureSession: videoConfigured=\(videoConfigured) posValue=\(self.positionValue.with { $0 }.rawValue) activeDevicePos=\(self.activeDevice?.position.rawValue ?? -1) initStatus=\(String(describing: initializationStatus))")
         if !self.isConfigured {
             self.tearDownSession()
             if case let .failed(error) = initializationStatus {
@@ -742,6 +758,7 @@ final class CameraNeo: NSObject, CameraProtocol {
             self.applyZoomScale(self.initialZoom)
         }
         self.updateActiveDeviceState()
+        self.logCaptureState(reason: "configured")
         DispatchQueue.main.async { [weak self] in
             self?.previewView?.updateOrientation()
             self?.secondaryPreviewView?.updateOrientation()
@@ -749,15 +766,18 @@ final class CameraNeo: NSObject, CameraProtocol {
     }
 
     private func configureSingleCameraVideo(position: Camera.Position, addOutput: Bool) -> Bool {
-        let devices = position == .back && !self.useMultiCam
-            ? roundVideoRearCameraDevices()
-            : AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: position).devices
+        let types: [AVCaptureDevice.DeviceType] = position == .front ? [.builtInWideAngleCamera, .builtInTrueDepthCamera] : [.builtInWideAngleCamera]
+        let devices = position == .back ? roundVideoRearCameraDevices()
+            : AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position).devices
+        let targetFps = roundVideoCaptureFrameRate
         let captures = devices.enumerated().compactMap { index, device -> (index: Int, device: AVCaptureDevice, format: AVCaptureDevice.Format, fps: Double)? in
-            guard let format = roundVideoCaptureFormat(for: device, requiresMultiCam: false, mode: self.roundVideoMode, log: self.log),
-                  let duration = roundVideoFrameDuration(roundVideoCaptureFrameRate, format: format) else { return nil }
-            return (index, device, format, (1.0 / duration.seconds).rounded())
+            guard let format = roundVideoCaptureFormat(for: device, requiresMultiCam: false, mode: self.roundVideoMode, targetFps: targetFps, log: self.log),
+                  let duration = roundVideoFrameDuration(targetFps, format: format) else { return nil }
+            return (index, device, format, 1.0 / duration.seconds)
         }.sorted { lhs, rhs in
-            if lhs.fps != rhs.fps { return lhs.fps > rhs.fps }
+            // Use the same lens priority as the picker. A faster dual-wide
+            // format must not replace a triple camera with a telephoto lens.
+            if position == .front, lhs.fps != rhs.fps { return lhs.fps > rhs.fps }
             return lhs.index < rhs.index
         }
         for capture in captures {
@@ -768,7 +788,8 @@ final class CameraNeo: NSObject, CameraProtocol {
                 continue
             }
             self.session.addInput(input)
-            guard self.applyCaptureFormat(format, device: device) else {
+            guard self.applyCaptureFormat(format, device: device),
+                  self.configureFrameRate(targetFps, device: device, input: input) else {
                 self.session.removeInput(input)
                 continue
             }
@@ -787,7 +808,6 @@ final class CameraNeo: NSObject, CameraProtocol {
                 self.backDevice = device
                 self.updateBackLensCaptures(device: device)
             }
-            self.configureFrameRate(roundVideoCaptureFrameRate, device: device, input: input)
             self.log?("configureSingleCameraVideo: requested=\(position.rawValue) input=\(input.device.uniqueID) activeDevice.position=\(device.position.rawValue) virtual=\(!device.constituentDevices.isEmpty)")
             return true
         }
@@ -1027,18 +1047,25 @@ final class CameraNeo: NSObject, CameraProtocol {
         return false
     }
 
-    private func configureFrameRate(_ fps: Double, device: AVCaptureDevice, input: AVCaptureDeviceInput, updateInputOverride: Bool = true) {
+    @discardableResult
+    private func configureFrameRate(_ fps: Double, device: AVCaptureDevice, input: AVCaptureDeviceInput, updateInputOverride: Bool = true) -> Bool {
         guard let duration = roundVideoFrameDuration(fps, format: device.activeFormat) else {
-            return
+            return false
         }
-        self.withLockedDevice(device) { device in
+        let configured = self.withLockedDevice(device) { device in
             if #available(iOS 18.0, *), device.activeFormat.isAutoVideoFrameRateSupported, device.isAutoVideoFrameRateEnabled {
                 device.isAutoVideoFrameRateEnabled = false
             }
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
+            if CMTimeCompare(duration, device.activeVideoMaxFrameDuration) > 0 {
+                device.activeVideoMaxFrameDuration = duration
+                device.activeVideoMinFrameDuration = duration
+            } else {
+                device.activeVideoMinFrameDuration = duration
+                device.activeVideoMaxFrameDuration = duration
+            }
         }
-        if updateInputOverride {
+        guard configured else { return false }
+        if updateInputOverride && CMTimeCompare(input.videoMinFrameDurationOverride, duration) != 0 {
             input.videoMinFrameDurationOverride = duration
         }
         let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
@@ -1048,6 +1075,7 @@ final class CameraNeo: NSObject, CameraProtocol {
         let fpsMsg = "configureFrameRate: pos=\(device.position.rawValue) dims=\(dims.width)x\(dims.height) targetFps=\(fps) selectedFps=\(1.0 / duration.seconds) effectiveFps=\(actualFps) ranges=[\(ranges)]"
         os_log("%{public}@", log: cameraCaptureLog, type: .info, fpsMsg)
         self.log?(fpsMsg)
+        return true
     }
 
     private func configureVideoStabilization() {
@@ -1095,7 +1123,11 @@ final class CameraNeo: NSObject, CameraProtocol {
             let previewMode = preview?.videoPreviewLayer.connection?.activeVideoStabilizationMode.rawValue ?? -1
             let centerStage = AVCaptureDevice.isCenterStageEnabled
             let portrait = AVCaptureDevice.isPortraitEffectEnabled
-            let message = "\(reason): mode=\(self.roundVideoMode.rawValue), position=\(device.position.rawValue), format=\(format), maxFormatFps=\(maxFormatFps), effectiveFps=\(effectiveFps), frameDuration=\(minDuration), standardSupported=\(format.isVideoStabilizationModeSupported(.standard)), requested=\(connection.preferredVideoStabilizationMode.rawValue), active=\(connection.activeVideoStabilizationMode.rawValue), previewActive=\(previewMode), zoom=\(device.videoZoomFactor), upscaleThreshold=\(format.videoZoomFactorUpscaleThreshold), hdr=\(device.isVideoHDREnabled), centerStage=\(centerStage), portrait=\(portrait)"
+            let previewSharesSession = preview?.videoPreviewLayer.session === self.session
+            let capturePort = connection.inputPorts.first(where: { $0.mediaType == .video })
+            let capturePortPosition = capturePort?.sourceDevicePosition.rawValue ?? -1
+            let outputMatchesInput = self.useMultiCam || (capturePort != nil && capturePort?.input === self.singleVideoInput)
+            let message = "\(reason): mode=\(self.roundVideoMode.rawValue), position=\(device.position.rawValue), deviceType=\(device.deviceType.rawValue), capturePortPosition=\(capturePortPosition), previewSharesSession=\(previewSharesSession), outputMatchesInput=\(outputMatchesInput), format=\(format), maxFormatFps=\(maxFormatFps), effectiveFps=\(effectiveFps), frameDuration=\(minDuration), standardSupported=\(format.isVideoStabilizationModeSupported(.standard)), requested=\(connection.preferredVideoStabilizationMode.rawValue), active=\(connection.activeVideoStabilizationMode.rawValue), previewActive=\(previewMode), zoom=\(device.videoZoomFactor), upscaleThreshold=\(format.videoZoomFactorUpscaleThreshold), hdr=\(device.isVideoHDREnabled), centerStage=\(centerStage), portrait=\(portrait)"
             os_log("%{public}@", log: cameraCaptureLog, type: .info, message)
             self.log?(message)
         }
@@ -1123,10 +1155,12 @@ final class CameraNeo: NSObject, CameraProtocol {
             }
             self.session.addInput(previousInput)
             self.singleVideoInput = previousInput
-        } else {
-            let _ = self.positionValue.swap(position)
+            self.configureFrameRate(roundVideoCaptureFrameRate, device: previousInput.device, input: previousInput)
         }
         self.session.commitConfiguration()
+        if configured {
+            let _ = self.positionValue.swap(position)
+        }
         self.configureVideoStabilization()
         let committedPosition = self.positionValue.with { $0 }
         if let device = self.activeDevice, let input = self.singleVideoInput {
@@ -1134,6 +1168,7 @@ final class CameraNeo: NSObject, CameraProtocol {
             self.updateZoomLimits(for: device)
             self.applyZoomScale(self.zoomByPosition[committedPosition] ?? 1.0)
         }
+        let committedInputIdentity = self.singleVideoInput.map { ObjectIdentifier($0) }
         self.mediaQueue.async { [weak self] in
             guard let self else { return }
             if !configured {
@@ -1142,6 +1177,7 @@ final class CameraNeo: NSObject, CameraProtocol {
             self.recorder?.beginPositionChange(to: committedPosition)
             self.recorder?.noteSingleCameraSwitchCommitted(generation: generation)
             self.singleMediaPosition = committedPosition
+            self.singleMediaInputIdentity = committedInputIdentity
             self.singleFramesEnabled = true
             self.awaitsPositionFrame = configured
             if !configured { self.modeChangePromise.set(.none) }
@@ -1209,6 +1245,10 @@ final class CameraNeo: NSObject, CameraProtocol {
             self.configureFrameRate(roundVideoCaptureFrameRate, device: existing.device, input: existing)
         }
         self.session.commitConfiguration()
+        let committedInputIdentity = self.singleVideoInput.map { ObjectIdentifier($0) }
+        self.mediaQueue.async { [weak self] in
+            self?.singleMediaInputIdentity = committedInputIdentity
+        }
         self.configureVideoStabilization()
         if let activeDevice = self.activeDevice {
             self.updateZoomLimits(for: activeDevice)
@@ -1263,9 +1303,15 @@ final class CameraNeo: NSObject, CameraProtocol {
         } else {
             levels = roundVideoRearLensLevels(device: device, availableDevices: [])
         }
-        levels = levels.filter {
-            $0 >= device.minAvailableVideoZoomFactor / baseFactor - 0.01 || !self.backLensCaptures.isEmpty
-        }.filter { $0 <= self.currentMaxZoom + 0.01 }
+        if device.position == .back {
+            levels = levels.filter {
+                (!self.backLensCaptures.isEmpty || $0 >= device.minAvailableVideoZoomFactor / baseFactor - 0.0001)
+                    && $0 <= hwMax + 0.0001
+            }
+            if let lastOpticalLevel = levels.last {
+                self.currentMaxZoom = max(self.currentMaxZoom, lastOpticalLevel)
+            }
+        }
         if levels.isEmpty { levels = [1.0] }
         self.zoomLevels = Array(Set(levels.map { Float($0) })).sorted()
         self.zoomObservation = device.observe(\.videoZoomFactor, options: [.new]) { [weak self, weak device] _, _ in
@@ -1277,15 +1323,18 @@ final class CameraNeo: NSObject, CameraProtocol {
         self.log?("updateZoomLimits: device=\(device.deviceType.rawValue) levels=\(self.zoomLevels) maxZoom=\(self.currentMaxZoom) base=\(baseFactor)")
     }
 
-    private func withLockedDevice(_ device: AVCaptureDevice, _ update: (AVCaptureDevice) -> Void) {
+    @discardableResult
+    private func withLockedDevice(_ device: AVCaptureDevice, _ update: (AVCaptureDevice) -> Void) -> Bool {
         do {
             try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             update(device)
-            device.unlockForConfiguration()
+            return true
         } catch {
             let errMsg = "lockForConfiguration failed: pos=\(device.position.rawValue) err=\(error.localizedDescription)"
             os_log("%{public}@", log: cameraCaptureLog, type: .error, errMsg)
             self.log?(errMsg)
+            return false
         }
     }
 
@@ -1394,9 +1443,9 @@ extension CameraNeo: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudi
         }
 
         if !self.useMultiCam {
-            guard self.singleFramesEnabled,
+            guard self.singleFramesEnabled, let inputIdentity = self.singleMediaInputIdentity,
                   let port = connection.inputPorts.first(where: { $0.mediaType == .video }),
-                  port.sourceDevicePosition == (position == .front ? AVCaptureDevice.Position.front : .back) else {
+                  ObjectIdentifier(port.input) == inputIdentity else {
                 return
             }
             if self.awaitsPositionFrame {

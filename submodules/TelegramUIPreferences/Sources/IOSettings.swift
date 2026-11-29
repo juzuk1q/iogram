@@ -539,8 +539,10 @@ public struct IOSettings: Codable, Equatable {
         return self.currentValue.with { $0 }
     }
 
+    public static let editedAppearanceDidChange = Notification.Name("IOSettings.editedAppearanceDidChange")
+
     public static func setCurrent(_ settings: IOSettings) {
-        let _ = self.currentValue.swap(settings)
+        let previous = self.currentValue.swap(settings)
         IOCoreConfig.setCurrent(IOCoreConfig(
             saveDeletedMessages: settings.saveDeletedMessages,
             saveMessagesHistory: settings.saveMessagesHistory,
@@ -588,6 +590,11 @@ public struct IOSettings: Codable, Equatable {
             stickerShape: settings.stickerShape,
             showTranslateInMenu: settings.showTranslateInMenu
         ))
+        if previous.replaceEditedWithIcon != settings.replaceEditedWithIcon {
+            Queue.mainQueue().async {
+                NotificationCenter.default.post(name: self.editedAppearanceDidChange, object: nil)
+            }
+        }
         UserDefaults.standard.set(settings.roundVideoMaxZoomMode, forKey: "io.roundVideoMaxZoomMode")
         if settings.alwaysSendInHD {
             UserDefaults.standard.set(true, forKey: "TG_photoHighQuality_v0")

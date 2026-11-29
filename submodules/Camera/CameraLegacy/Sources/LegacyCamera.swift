@@ -139,6 +139,8 @@ private final class CameraContext {
     
     private let detectedCodesPipe = ValuePipe<[CameraCode]>()
     private let audioLevelPipe = ValuePipe<Float>()
+    fileprivate let zoomStatePromise: ValuePromise<CameraZoomState>
+    private var zoomObservation: NSKeyValueObservation?
     fileprivate let modeChangePromise = ValuePromise<Camera.ModeChange>(.none)
     
     var mainVideoOutput: CameraVideoOutput?
@@ -189,6 +191,8 @@ private final class CameraContext {
         
         self.positionValue = configuration.position
         self._positionPromise = ValuePromise<Camera.Position>(configuration.position)
+        let levels: [Float] = configuration.isRoundVideo ? [1.0] : (metrics.zoomLevels.isEmpty ? [1.0, 2.0] : metrics.zoomLevels)
+        self.zoomStatePromise = ValuePromise(CameraZoomState(levels: levels, maxZoom: CGFloat(levels.last ?? 1.0)), ignoreRepeated: true)
         
 #if targetEnvironment(simulator)
 #else
@@ -278,8 +282,15 @@ private final class CameraContext {
             self._positionPromise.set(targetPosition)
             
             mainDeviceContext.output.markPositionChange(position: targetPosition)
+            if self.initialConfiguration.isRoundVideo {
+                self.observeRoundVideoZoom()
+                self.logRoundVideoDevice()
+            }
         } else {
-            self.session.session.stopRunning()
+            let restartSession = !self.initialConfiguration.isRoundVideo
+            if restartSession {
+                self.session.session.stopRunning()
+            }
             self.configure {
                 let isRoundVideo = self.initialConfiguration.isRoundVideo
                 self.mainDeviceContext?.invalidate(switchAudio: !isRoundVideo)
@@ -306,11 +317,19 @@ private final class CameraContext {
                     self.modeChange = .none
                 }
             }
-            self.session.session.startRunning()
+            if restartSession {
+                self.session.session.startRunning()
+            }
         }
     }
     
     func setPosition(_ position: Camera.Position) {
+        if self.initialConfiguration.isRoundVideo {
+            if position != self.positionValue {
+                self.togglePosition()
+            }
+            return
+        }
         self.configure {
             self.mainDeviceContext?.invalidate()
             
@@ -578,6 +597,10 @@ private final class CameraContext {
         self.session.session.beginConfiguration()
         f()
         self.session.session.commitConfiguration()
+        if self.initialConfiguration.isRoundVideo {
+            self.observeRoundVideoZoom()
+            self.logRoundVideoDevice()
+        }
         // A configuration that changes an input makes the previews' connections anew (the first input, camera flips,
         // dual and mode changes), and a new connection starts in portrait, which is not the body's orientation on
         // iPhone Duo's inner screen.
@@ -615,44 +638,80 @@ private final class CameraContext {
         self._flashMode = mode
     }
     
+    private var activeRoundVideoDeviceContext: CameraDeviceContext? {
+        if self.positionValue == .front, let additionalDeviceContext = self.additionalDeviceContext {
+            return additionalDeviceContext
+        }
+        return self.mainDeviceContext
+    }
+
+    private func observeRoundVideoZoom() {
+        self.zoomObservation = nil
+        guard let device = self.activeRoundVideoDeviceContext?.device.videoDevice else { return }
+        self.publishRoundVideoZoom(device)
+        self.zoomObservation = device.observe(\.videoZoomFactor, options: [.new]) { [weak self, weak device] _, _ in
+            self?.queue.async { [weak self, weak device] in
+                guard let self, let device, self.activeRoundVideoDeviceContext?.device.videoDevice === device else { return }
+                self.publishRoundVideoZoom(device)
+            }
+        }
+    }
+
+    private func publishRoundVideoZoom(_ device: AVCaptureDevice) {
+        let base = device.neutralZoomFactor
+        let minZoom = device.minAvailableVideoZoomFactor / base
+        let maxZoom = device.maxAvailableVideoZoomFactor / base
+        let stops: [CGFloat]
+        if device.position == .front {
+            stops = [1.0, 2.0]
+        } else {
+            stops = ([1.0] + device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) }).map { $0 / base }
+        }
+        let levels = stops.filter { $0 >= minZoom && $0 <= maxZoom }.map { Float($0) }
+        self.zoomStatePromise.set(CameraZoomState(levels: levels.isEmpty ? [Float(minZoom)] : levels, maxZoom: maxZoom, currentZoom: device.videoZoomFactor / base))
+    }
+
+    private func logRoundVideoDevice() {
+        guard let context = self.activeRoundVideoDeviceContext, let input = context.input.videoInput,
+              self.session.session.inputs.contains(where: { $0 === input }) else {
+            Logger.shared.log("Camera", "Legacy round video: requested=\(self.positionValue.rawValue) no active input")
+            return
+        }
+        let device = input.device
+        let duration = device.activeVideoMinFrameDuration.seconds
+        let fps = duration > 0 ? 1.0 / duration : 0.0
+        Logger.shared.log("Camera", "Legacy round video: requested=\(self.positionValue.rawValue) position=\(device.position.rawValue) device=\(device.deviceType.rawValue) format=\(device.activeFormat) fps=\(fps) zoom=\(device.videoZoomFactor)")
+    }
+
     func setZoomLevel(_ zoomLevel: CGFloat) {
         if self.initialConfiguration.isRoundVideo {
-            if self.positionValue == .front {
-                self.additionalDeviceContext?.device.setZoomLevel(zoomLevel)
-            } else {
-                self.mainDeviceContext?.device.setZoomLevel(zoomLevel)
-            }
+            self.activeRoundVideoDeviceContext?.device.setZoomLevel(zoomLevel)
         } else {
             self.mainDeviceContext?.device.setZoomLevel(zoomLevel)
         }
     }
-    
+
     func setZoomDelta(_ zoomDelta: CGFloat) {
         if self.initialConfiguration.isRoundVideo {
-            if self.positionValue == .front {
-                self.additionalDeviceContext?.device.setZoomDelta(zoomDelta)
-            } else {
-                self.mainDeviceContext?.device.setZoomDelta(zoomDelta)
-            }
+            self.activeRoundVideoDeviceContext?.device.setZoomDelta(zoomDelta)
         } else {
             self.mainDeviceContext?.device.setZoomDelta(zoomDelta)
         }
     }
-    
+
     func setZoomScale(_ zoomScale: CGFloat) {
         if self.initialConfiguration.isRoundVideo {
-            return
+            self.activeRoundVideoDeviceContext?.device.setZoomScale(zoomScale)
+            self.logRoundVideoDevice()
+        } else {
+            self.mainDeviceContext?.device.setZoomScale(zoomScale)
         }
-        self.mainDeviceContext?.device.setZoomScale(zoomScale)
     }
 
     func rampZoom(_ zoomLevel: CGFloat, rate: CGFloat) {
         if self.initialConfiguration.isRoundVideo {
-            if self.positionValue == .front {
-                self.additionalDeviceContext?.device.rampZoom(zoomLevel, rate: rate)
-            } else {
-                self.mainDeviceContext?.device.rampZoom(zoomLevel, rate: rate)
-            }
+            self.activeRoundVideoDeviceContext?.device.rampZoom(zoomLevel, rate: rate, relativeToNeutral: true)
+            self.logRoundVideoDevice()
         } else {
             self.mainDeviceContext?.device.rampZoom(zoomLevel, rate: rate)
         }
@@ -709,7 +768,7 @@ private final class CameraContext {
         
         let orientation = self.simplePreviewView?.videoPreviewLayer.connection?.videoOrientation ?? .portrait
         if self.initialConfiguration.isRoundVideo {
-            return mainDeviceContext.output.startRecording(mode: .roundVideo, orientation: cameraRecordsRoundVideoInPreviewOrientation ? orientation : .portrait, additionalOutput: self.additionalDeviceContext?.output)
+            return mainDeviceContext.output.startRecording(mode: .roundVideo, position: self.positionValue, orientation: cameraRecordsRoundVideoInPreviewOrientation ? orientation : .portrait, additionalOutput: self.additionalDeviceContext?.output)
         } else {
             if let additionalDeviceContext = self.additionalDeviceContext {
                 return combineLatest(
@@ -833,6 +892,18 @@ final class LegacyCamera: CameraProtocol {
     private weak var previewView: LegacyCameraPreviewView?
     
     let metrics: Camera.Metrics
+
+    var zoomState: Signal<CameraZoomState, NoError> {
+        return Signal { subscriber in
+            let disposable = MetaDisposable()
+            self.queue.async {
+                if let context = self.contextRef?.takeUnretainedValue() {
+                    disposable.set(context.zoomStatePromise.get().start(next: subscriber.putNext))
+                }
+            }
+            return disposable
+        }
+    }
     
     init(
         configuration: Camera.Configuration = Camera.Configuration(

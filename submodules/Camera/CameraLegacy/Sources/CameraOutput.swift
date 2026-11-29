@@ -420,6 +420,11 @@ final class CameraOutput: NSObject {
             return .fail(.videoRecorderInitializationError)
         }
         
+        if case .roundVideo = mode, let position {
+            let _ = self.recordingPosition.swap((position, 0.0))
+            Logger.shared.log("CameraOutput", "startRecording round video: position=\(position.rawValue) hasAdditionalOutput=\(additionalOutput != nil)")
+        }
+
         videoRecorder.start()
         self.videoRecorder = videoRecorder
         
@@ -518,18 +523,19 @@ final class CameraOutput: NSObject {
         
         if case .roundVideo = self.currentMode, type == kCMMediaType_Video {
             let currentTimestamp = CACurrentMediaTime()
+            let (currentPosition, lastSwitchTimestamp) = self.recordingPosition.with { $0 }
             let duration: Double = 0.2
             if !self.exclusive {
                 var transitionFactor: CGFloat = 0.0
-                if case .front = self.currentPosition {
+                if case .front = currentPosition {
                     transitionFactor = 1.0
-                    if self.lastSwitchTimestamp > 0.0, currentTimestamp - self.lastSwitchTimestamp < duration {
-                        transitionFactor = max(0.0, (currentTimestamp - self.lastSwitchTimestamp) / duration)
+                    if lastSwitchTimestamp > 0.0, currentTimestamp - lastSwitchTimestamp < duration {
+                        transitionFactor = max(0.0, (currentTimestamp - lastSwitchTimestamp) / duration)
                     }
                 } else {
                     transitionFactor = 0.0
-                    if self.lastSwitchTimestamp > 0.0, currentTimestamp - self.lastSwitchTimestamp < duration {
-                        transitionFactor = 1.0 - max(0.0, (currentTimestamp - self.lastSwitchTimestamp) / duration)
+                    if lastSwitchTimestamp > 0.0, currentTimestamp - lastSwitchTimestamp < duration {
+                        transitionFactor = 1.0 - max(0.0, (currentTimestamp - lastSwitchTimestamp) / duration)
                     }
                 }
                 
@@ -548,21 +554,21 @@ final class CameraOutput: NSObject {
                 } else {
                 }
             } else {
-                var additional = self.currentPosition == .front
-                var transitionFactor = self.currentPosition == .front ? 1.0 : 0.0
-                if self.lastSwitchTimestamp > 0.0 {
+                var additional = currentPosition == .front
+                var transitionFactor = currentPosition == .front ? 1.0 : 0.0
+                if lastSwitchTimestamp > 0.0 {
                     if self.needsCrossfadeTransition {
                         self.needsCrossfadeTransition = false
                         self.crossfadeTransitionStart = currentTimestamp + 0.03
                         self.needsSwitchSampleOffset = true
                     }
                     if self.crossfadeTransitionStart > 0.0, currentTimestamp - self.crossfadeTransitionStart < duration {
-                        if case .front = self.currentPosition {
+                        if case .front = currentPosition {
                             transitionFactor = max(0.0, (currentTimestamp - self.crossfadeTransitionStart) / duration)
                         } else {
                             transitionFactor = 1.0 - max(0.0, (currentTimestamp - self.crossfadeTransitionStart) / duration)
                         }
-                    } else if currentTimestamp - self.lastSwitchTimestamp < 0.05 {
+                    } else if currentTimestamp - lastSwitchTimestamp < 0.05 {
                         additional = !additional
                         transitionFactor = 1.0 - transitionFactor
                         self.needsCrossfadeTransition = true
@@ -652,12 +658,10 @@ final class CameraOutput: NSObject {
         return nil
     }
     
-    private var currentPosition: Camera.Position = .front
-    private var lastSwitchTimestamp: Double = 0.0
-   
+    private let recordingPosition = Atomic<(Camera.Position, Double)>(value: (.front, 0.0))
+
     func markPositionChange(position: Camera.Position) {
-        self.currentPosition = position
-        self.lastSwitchTimestamp = CACurrentMediaTime()
+        let _ = self.recordingPosition.swap((position, CACurrentMediaTime()))
         
         if let videoRecorder = self.videoRecorder {
             videoRecorder.markPositionChange(position: position)

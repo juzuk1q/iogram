@@ -1695,7 +1695,7 @@ private enum DebugControllerEntry: ItemListNodeEntry {
                 actions.append(.init(title: presentationData.strings.Common_Cancel))
                 let controller = AlertScreen(
                     configuration: AlertScreen.Configuration(actionAlignment: .vertical),
-                    text: "Reopen the camera to apply. VGA and HD use the Modern Video Message Pipeline and record 480×480 at 30 FPS.",
+                    text: "Reopen the camera to apply. VGA and HD use the Modern Video Message Pipeline and record 480×480. With 60 FPS Round Videos enabled, the camera requests 60 FPS when supported and Low Power Mode is off.",
                     actions: actions,
                     updatedPresentationData: (presentationData, arguments.sharedContext.presentationData)
                 )

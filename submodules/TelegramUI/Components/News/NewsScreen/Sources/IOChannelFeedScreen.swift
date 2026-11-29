@@ -45,6 +45,7 @@ public final class IOChannelFeedScreen: ViewController {
     private var didSeeRefreshLoading = false
     private var visible = false
     private var lastPostCount = 0
+    private var firstPostIdentity: AnyHashable?
     private var needsInitialTopPosition = true
     private var skeleton: (CGFloat, NewsSkeletonModelRow)?
 
@@ -196,6 +197,7 @@ public final class IOChannelFeedScreen: ViewController {
         self.messages = [:]
         self.expandedPosts = []
         self.lastPostCount = 0
+        self.firstPostIdentity = nil
         self.needsInitialTopPosition = true
         self.pullArmed = false
         self.unreadCount = 0
@@ -218,6 +220,7 @@ public final class IOChannelFeedScreen: ViewController {
             self.unreadCount = state.localUnreadCount
             self.updateNavigation()
             guard self.isNodeLoaded else { return }
+            let wasAtTop = self.list.isAtTopEdge
             if self.refreshVisible {
                 self.didSeeRefreshLoading = self.didSeeRefreshLoading || state.isLoadingNewer
                 if self.didSeeRefreshLoading && !state.isLoadingNewer {
@@ -229,7 +232,7 @@ public final class IOChannelFeedScreen: ViewController {
             guard newsWindowIsResolved(entries: state.entries, loadedIds: messages.ids) else { return }
             self.feedState = state
             self.messages = messages.messages
-            self.updateRows()
+            self.updateRows(wasAtTop: wasAtTop)
         }))
     }
 
@@ -307,8 +310,9 @@ public final class IOChannelFeedScreen: ViewController {
         }
     }
 
-    private func updateRows() {
+    private func updateRows(wasAtTop: Bool? = nil) {
         guard let layout = self.layout else { return }
+        let wasAtTop = wasAtTop ?? self.list.isAtTopEdge
         let top = self.cleanNavigationHeight
         let tabHeight: CGFloat = self.tabs.arrangedSubviews.isEmpty ? 0 : 46
         let side = layout.safeInsets.left + (self.settings.widePosts ? 0.0 : 16.0)
@@ -345,6 +349,9 @@ public final class IOChannelFeedScreen: ViewController {
             return newsPostItem(entry: entry, messages: self.messages, environment: environment)
         }
         let postCount = items.count
+        let firstPostIdentity = items.first?.identity
+        let hasNewTopPost = firstPostIdentity != self.firstPostIdentity
+        self.firstPostIdentity = firstPostIdentity
         let isLoading = postCount == 0 && (self.feedState?.isLoadingInitial ?? true)
         if !isLoading && items.isEmpty {
             let hint: String
@@ -367,7 +374,7 @@ public final class IOChannelFeedScreen: ViewController {
         }
         self.list.setShowsSkeleton(isLoading, revealCascades: false, theme: self.presentation.theme, rowLayout: skeleton)
         let scrollTo: CoreListScrollTarget?
-        if self.needsInitialTopPosition && postCount > 0 {
+        if postCount > 0 && (self.needsInitialTopPosition || (wasAtTop && hasNewTopPost)) {
             scrollTo = CoreListScrollTarget(index: 0, pointOffset: 0)
             self.needsInitialTopPosition = false
         } else {

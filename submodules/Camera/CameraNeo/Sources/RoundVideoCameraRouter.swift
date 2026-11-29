@@ -6,9 +6,13 @@ import Camera
 /// Round videos share one session and writer across both camera positions.
 public final class RoundVideoCameraRouter: CameraImpl {
     private let engine: NeoCameraImpl
+    private let initialPosition: Camera.Position
+    private let initialZoom: CGFloat
 
-    public init(roundVideoMode: NeoCameraImpl.RoundVideoMode = .hdBilinear, log: ((String) -> Void)? = nil) {
+    public init(roundVideoMode: NeoCameraImpl.RoundVideoMode = .hdBilinear, initialPosition: Camera.Position = .front, initialZoom: CGFloat = 1.0, log: ((String) -> Void)? = nil) {
         self.engine = NeoCameraImpl(roundVideoMode: roundVideoMode, log: log)
+        self.initialPosition = initialPosition
+        self.initialZoom = initialZoom
     }
 
     public var isIpad: Bool {
@@ -39,7 +43,8 @@ public final class RoundVideoCameraRouter: CameraImpl {
         return self.engine.makeCamera(
             configuration: configuration,
             previewView: previewView,
-            secondaryPreviewView: secondaryPreviewView
+            secondaryPreviewView: secondaryPreviewView,
+            initialZoom: configuration.position == self.initialPosition ? self.initialZoom : 1.0
         )
     }
 }

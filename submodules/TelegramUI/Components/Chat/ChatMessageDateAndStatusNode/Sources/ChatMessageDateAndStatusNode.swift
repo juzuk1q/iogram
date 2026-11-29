@@ -613,15 +613,9 @@ public class ChatMessageDateAndStatusNode: ASDisplayNode {
             if hasDeletedIcon || hasFlameIcon {
                 updatedDateText = updatedDateText.replacingOccurrences(of: "\u{E001}", with: "").replacingOccurrences(of: "\u{E002}", with: "")
             }
-            var hasEditedIcon = false
-            if arguments.edited {
-                hasEditedIcon = true
-                if let useEditedTimestamp = arguments.context.getAppConfigValue("message_primary_edited_date") as? Bool, useEditedTimestamp {
-                } else {
-                    if !IOCoreConfig.current.replaceEditedWithIcon {
-                        updatedDateText = "\(arguments.presentationData.strings.Conversation_MessageEditedLabel) \(updatedDateText)"
-                    }
-                }
+            let hasEditedIcon = arguments.edited && IOCoreConfig.current.replaceEditedWithIcon
+            if arguments.edited && !hasEditedIcon {
+                updatedDateText = "\(arguments.presentationData.strings.Conversation_MessageEditedLabel) \(updatedDateText)"
             }
             if let impressionCount = arguments.impressionCount {
                 updatedDateText = compactNumericCountString(impressionCount, decimalSeparator: arguments.presentationData.dateTimeFormat.decimalSeparator) + " " + updatedDateText

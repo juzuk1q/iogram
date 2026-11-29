@@ -14,6 +14,7 @@ final class NavigationButtonComponent: Component {
     let content: NavigationBarComponent.Button.Content
     let color: UIColor
     let isEnabled: Bool
+    let menu: UIMenu?
     let pressed: (UIView) -> Void
     let contextAction: ((UIView, ContextGesture?) -> Void)?
     /// A node in the content is borrowed (`NavigationBarNodeLoan`): hosted only while lent, never its home.
@@ -25,11 +26,13 @@ final class NavigationButtonComponent: Component {
         isEnabled: Bool,
         pressed: @escaping (UIView) -> Void,
         contextAction: ((UIView, ContextGesture?) -> Void)?,
+        menu: UIMenu? = nil,
         borrowsNode: Bool = false
     ) {
         self.content = content
         self.color = color
         self.isEnabled = isEnabled
+        self.menu = menu
         self.pressed = pressed
         self.contextAction = contextAction
         self.borrowsNode = borrowsNode
@@ -42,7 +45,7 @@ final class NavigationButtonComponent: Component {
         if lhs.color != rhs.color {
             return false
         }
-        if lhs.isEnabled != rhs.isEnabled {
+        if lhs.menu !== rhs.menu || lhs.isEnabled != rhs.isEnabled {
             return false
         }
         if lhs.borrowsNode != rhs.borrowsNode {
@@ -217,6 +220,8 @@ final class NavigationButtonComponent: Component {
 
         func update(component: NavigationButtonComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<NavigationButtonEnvironment>, transition: ComponentTransition) -> CGSize {
             self.component = component
+            self.menu = component.menu
+            self.showsMenuAsPrimaryAction = component.menu != nil
             self.isEnabled = component.isEnabled
 
             let environmentValue = environment[NavigationButtonEnvironment.self].value

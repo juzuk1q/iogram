@@ -4254,6 +4254,13 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
         return self.inputPanelNode?.frame
     }
     
+    func roundVideoPickerAnchor() -> CGRect? {
+        guard let panel = self.textInputPanelNode, let frame = panel.frameForInputActionButton(), let window = panel.view.window else {
+            return nil
+        }
+        return panel.view.convert(frame, to: window)
+    }
+
     func sendButtonFrame() -> CGRect? {
         if let sendActionButtons = self.textInputPanelNode?.sendActionButtons {
             return sendActionButtons.view.convert(sendActionButtons.bounds, to: self.view)
@@ -5161,10 +5168,6 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
         guard let textInputPanelNode = self.inputPanelNode as? ChatTextInputPanelNode else {
             return
         }
-        let preserveInputFocus = textInputPanelNode.isFocused
-            && self.chatPresentationInterfaceState.interfaceState.editMessage == nil
-            && self.chatPresentationInterfaceState.subject != .scheduledMessages
-            && scheduleTime == nil
         self.historyNode.justSentTextMessage = true
         
         if let richTextInputNode = textInputPanelNode.richTextInputNode, richTextInputNode.isInputFirstResponder {
@@ -5563,15 +5566,9 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
                         }
                     }
                     
-                    self.setupSendActionOnViewUpdate({ [weak self, weak sourceInputPanelNode = textInputPanelNode] in
+                    self.setupSendActionOnViewUpdate({ [weak self] in
                         guard let self, let textInputPanelNode = self.inputPanelNode as? ChatTextInputPanelNode else {
                             return
-                        }
-                        let inputWasFocused: Bool
-                        if case .text = self.chatPresentationInterfaceState.inputMode {
-                            inputWasFocused = preserveInputFocus && textInputPanelNode === sourceInputPanelNode
-                        } else {
-                            inputWasFocused = false
                         }
                         self.collapseInput()
                         
@@ -5593,23 +5590,6 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
                             return state
                         })
                         self.ignoreUpdateHeight = false
-                        if inputWasFocused {
-                            let restoreFocus = { [weak self, weak textInputPanelNode] in
-                                guard let self, let textInputPanelNode,
-                                      self.inputPanelNode === textInputPanelNode,
-                                      textInputPanelNode.view.window != nil,
-                                      case .text = self.chatPresentationInterfaceState.inputMode,
-                                      !textInputPanelNode.isFocused else {
-                                    return
-                                }
-                                Logger.shared.log("ChatInput", "send-clear: restoring input focus after layout")
-                                textInputPanelNode.ensureFocused()
-                            }
-                            restoreFocus()
-                            Queue.mainQueue().async {
-                                restoreFocus()
-                            }
-                        }
                     }, usedCorrelationId)
                     completion()
                     

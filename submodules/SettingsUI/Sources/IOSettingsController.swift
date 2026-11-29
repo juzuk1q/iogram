@@ -79,6 +79,30 @@ private func ioPresentOptionsSheet(
     present?(controller)
 }
 
+func ioPresentWsProxyDiagnostics(context: AccountContext, present: (ViewController) -> Void) {
+    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+    let isRu = presentationData.strings.baseLanguageCode == "ru"
+    let contentNode = IOWsProxyDiagnosticsAlertContentNode(
+        theme: AlertControllerTheme(presentationData: presentationData),
+        isRu: isRu
+    )
+    let alert = AlertController(
+        theme: AlertControllerTheme(presentationData: presentationData),
+        contentNode: contentNode
+    )
+    let disposable = IOWsProxyDiagnostics.runDc2Diagnostics { [weak contentNode] results, finished in
+        contentNode?.updateResults(results, finished: finished)
+    }
+    contentNode.onClose = { [weak alert] in
+        disposable.dispose()
+        alert?.dismissAnimated()
+    }
+    alert.dismissed = { _ in
+        disposable.dispose()
+    }
+    present(alert)
+}
+
 // MARK: - Main Hub Controller (exteraGram / iOGram Preferences)
 
 private final class IOMainHubArguments {
@@ -455,14 +479,21 @@ private final class IOWsProxyDiagnosticsAlertContentNode: AlertContentNode {
             self.reportText = emptyText
             self.bodyLabel.text = emptyText
         } else {
-            let lines = results.map { item -> String in
+            let orderedResults = results.enumerated().sorted { lhs, rhs in
+                let lhsOK = lhs.element.status == .ok
+                let rhsOK = rhs.element.status == .ok
+                if lhsOK != rhsOK { return lhsOK }
+                if lhsOK && lhs.element.elapsedMs != rhs.element.elapsedMs { return lhs.element.elapsedMs < rhs.element.elapsedMs }
+                return lhs.offset < rhs.offset
+            }.map { $0.element }
+            let lines = orderedResults.map { item -> String in
                 let msUnit = isRu ? "мс" : "ms"
                 let statusText: String
                 let icon: String
                 switch item.status {
                 case .ok:
                     icon = "OK"
-                    statusText = "ok"
+                    statusText = "TCP / WebSocket ready"
                 case let .timeout(detail):
                     icon = "ERR"
                     if let detail, !detail.isEmpty {
@@ -472,7 +503,7 @@ private final class IOWsProxyDiagnosticsAlertContentNode: AlertContentNode {
                     }
                 case let .httpError(code):
                     icon = "ERR"
-                    statusText = "HTTP \(code)"
+                    statusText = "WebSocket Upgrade: HTTP \(code)"
                 case let .tlsError(code, detail):
                     icon = "ERR"
                     statusText = "TLS \(code) (\(detail))"
@@ -767,27 +798,9 @@ func ioGeneralSettingsController(context: AccountContext) -> ViewController {
             ])
         },
         testWsProxyRoutes: {
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            let isRu = presentationData.strings.baseLanguageCode == "ru"
-            let contentNode = IOWsProxyDiagnosticsAlertContentNode(
-                theme: AlertControllerTheme(presentationData: presentationData),
-                isRu: isRu
-            )
-            let alert = AlertController(
-                theme: AlertControllerTheme(presentationData: presentationData),
-                contentNode: contentNode
-            )
-            let disposable = IOWsProxyDiagnostics.runDc2Diagnostics { [weak contentNode] results, finished in
-                contentNode?.updateResults(results, finished: finished)
+            if let presentControllerImpl {
+                ioPresentWsProxyDiagnostics(context: context, present: presentControllerImpl)
             }
-            contentNode.onClose = { [weak alert] in
-                disposable.dispose()
-                alert?.dismissAnimated()
-            }
-            alert.dismissed = { _ in
-                disposable.dispose()
-            }
-            presentControllerImpl?(alert)
         },
         pickDownloadBoost: {
             ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Download Speed Boost", options: [
@@ -989,17 +1002,20 @@ private func ioDeviceSpoofController(context: AccountContext) -> ViewController 
 
 private final class IOAppearanceArguments {
     let update: (@escaping (IOSettings) -> IOSettings) -> Void
+    let pickEditedAppearance: () -> Void
     let pickAvatarCorners: () -> Void
     let pickCustomTabBarItem: () -> Void
     let syncBadges: () -> Void
 
     init(
         update: @escaping (@escaping (IOSettings) -> IOSettings) -> Void,
+        pickEditedAppearance: @escaping () -> Void,
         pickAvatarCorners: @escaping () -> Void,
         pickCustomTabBarItem: @escaping () -> Void,
         syncBadges: @escaping () -> Void
     ) {
         self.update = update
+        self.pickEditedAppearance = pickEditedAppearance
         self.pickAvatarCorners = pickAvatarCorners
         self.pickCustomTabBarItem = pickCustomTabBarItem
         self.syncBadges = syncBadges
@@ -1140,9 +1156,10 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
                 arguments.update { var u = $0; u.removeMessageTail = value; return u }
             })
         case let .replaceEditedWithIcon(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Replace \"edited\" with ✎", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.replaceEditedWithIcon = value; return u }
-            })
+            let isRussian = presentationData.strings.baseLanguageCode == "ru"
+            let title = isRussian ? "Как отображать редактирование" : "Edited Message Appearance"
+            let label = value ? (isRussian ? "Иконка" : "Icon") : (isRussian ? "Надпись" : "Label")
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: arguments.pickEditedAppearance)
         case let .showForwardCount(value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show Forward Count", value: value, sectionId: self.section, style: .blocks, updated: { value in
                 arguments.update { var u = $0; u.showForwardCount = value; return u }
@@ -1177,6 +1194,14 @@ func ioAppearanceSettingsController(context: AccountContext) -> ViewController {
 
     let arguments = IOAppearanceArguments(
         update: { f in ioUpdateSettings(context: context, f) },
+        pickEditedAppearance: {
+            let isRussian = context.sharedContext.currentPresentationData.with { $0.strings.baseLanguageCode == "ru" }
+            let title = isRussian ? "Как отображать редактирование" : "Edited Message Appearance"
+            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: title, options: [
+                (isRussian ? "Надпись" : "Label", { ioUpdateSettings(context: context) { var settings = $0; settings.replaceEditedWithIcon = false; return settings } }),
+                (isRussian ? "Иконка" : "Icon", { ioUpdateSettings(context: context) { var settings = $0; settings.replaceEditedWithIcon = true; return settings } })
+            ])
+        },
         pickAvatarCorners: {
             ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Avatar Corners", options: [
                 ("Default", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = -1; return u } }),
