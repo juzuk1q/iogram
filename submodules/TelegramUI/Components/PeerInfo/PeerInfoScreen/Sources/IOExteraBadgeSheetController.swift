@@ -6,12 +6,11 @@ import SwiftSignalKit
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
-import ComponentFlow
-import EmojiStatusComponent
+import EmojiTextAttachmentView
 import AnimationCache
 import MultiAnimationRenderer
 
-final class IOExteraBadgeSheetController: ViewController {
+public final class IOExteraBadgeSheetController: ViewController {
     private let context: AccountContext
     private let peerTitle: String
     private let badge: IOExteraBadgeResolved
@@ -20,9 +19,12 @@ final class IOExteraBadgeSheetController: ViewController {
 
     private let dimView = UIView()
     private let cardView = UIView()
+    private let scrollView = UIScrollView()
     private let starsView = UIView()
     private let closeCircleButton = UIButton(type: .system)
-    private let badgeHostView = ComponentHostView<Empty>()
+    private let artworkDisposables = DisposableSet()
+    private let badgeActivity = MetaDisposable()
+    private var badgePreview: IOExteraBadgePreview?
     private let badgePillView = UIView()
     private let badgePillGradient = CAGradientLayer()
     private let badgePillLabel = UILabel()
@@ -32,8 +34,9 @@ final class IOExteraBadgeSheetController: ViewController {
     private let perksCardView = UIView()
     private var perkRows: [(badge: UIView, icon: UIImageView, title: UILabel, desc: UILabel, separator: UIView)] = []
     private let actionButton = UIButton(type: .system)
+    private var isDismissing = false
 
-    init(context: AccountContext, peerTitle: String, badge: IOExteraBadgeResolved, isSelf: Bool, presentationData: PresentationData) {
+    public init(context: AccountContext, peerTitle: String, badge: IOExteraBadgeResolved, isSelf: Bool, presentationData: PresentationData) {
         self.context = context
         self.peerTitle = peerTitle
         self.badge = badge
@@ -46,17 +49,22 @@ final class IOExteraBadgeSheetController: ViewController {
         self.blocksBackgroundWhenInOverlay = true
     }
 
-    required init(coder aDecoder: NSCoder) {
+    required public init(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func loadDisplayNode() {
+    deinit {
+        self.artworkDisposables.dispose()
+        self.badgeActivity.dispose()
+    }
+
+    override public func loadDisplayNode() {
         self.displayNode = ASDisplayNode()
         self.displayNode.backgroundColor = .clear
         self.displayNodeDidLoad()
     }
 
-    override func displayNodeDidLoad() {
+    override public func displayNodeDidLoad() {
         super.displayNodeDidLoad()
 
         let theme = self.presentationData.theme
@@ -64,7 +72,7 @@ final class IOExteraBadgeSheetController: ViewController {
         self.dimView.backgroundColor = UIColor(white: 0.0, alpha: 0.45)
         self.dimView.alpha = 0.0
         self.dimView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.dimTapped)))
-        self.view.addSubview(self.dimView)
+        self.displayNode.view.addSubview(self.dimView)
 
         self.cardView.backgroundColor = theme.list.blocksBackgroundColor
         self.cardView.layer.cornerRadius = 22.0
@@ -73,15 +81,20 @@ final class IOExteraBadgeSheetController: ViewController {
         }
         self.cardView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         self.cardView.clipsToBounds = true
-        self.view.addSubview(self.cardView)
+        self.displayNode.view.addSubview(self.cardView)
+        self.cardView.accessibilityViewIsModal = true
+        self.scrollView.contentInsetAdjustmentBehavior = .never
+        self.scrollView.alwaysBounceVertical = false
+        self.cardView.addSubview(self.scrollView)
 
         self.starsView.isUserInteractionEnabled = false
         self.starsView.clipsToBounds = true
-        self.cardView.addSubview(self.starsView)
+        self.scrollView.addSubview(self.starsView)
         self.populateSparkles(color: theme.list.itemAccentColor)
 
         self.closeCircleButton.backgroundColor = theme.list.itemSecondaryTextColor.withAlphaComponent(0.16)
-        self.closeCircleButton.layer.cornerRadius = 15.0
+        self.closeCircleButton.layer.cornerRadius = 22.0
+        self.closeCircleButton.accessibilityLabel = self.presentationData.strings.Common_Close
         if #available(iOS 13.0, *) {
             let cfg = UIImage.SymbolConfiguration(pointSize: 13.0, weight: .bold)
             self.closeCircleButton.setImage(UIImage(systemName: "xmark", withConfiguration: cfg), for: .normal)
@@ -92,28 +105,28 @@ final class IOExteraBadgeSheetController: ViewController {
         self.closeCircleButton.addTarget(self, action: #selector(self.closePressed), for: .touchUpInside)
         self.cardView.addSubview(self.closeCircleButton)
 
-        let _ = self.badgeHostView.update(
-            transition: .immediate,
-            component: AnyComponent(EmojiStatusComponent(
-                context: self.context,
-                animationCache: self.context.animationCache,
-                animationRenderer: self.context.animationRenderer,
-                content: .animation(
-                    content: .customEmoji(fileId: self.badge.documentId),
-                    size: CGSize(width: 140.0, height: 140.0),
-                    placeholderColor: theme.list.mediaPlaceholderColor,
-                    themeColor: theme.list.itemAccentColor,
-                    loopMode: .forever
-                ),
-                isVisibleForAnimations: true,
-                useSharedAnimation: true,
-                action: nil,
-                emojiFileUpdated: nil
-            )),
-            environment: {},
-            containerSize: CGSize(width: 84.0, height: 84.0)
+        let isRussian = self.presentationData.strings.baseLanguageCode == "ru"
+        let preview = IOExteraBadgePreview(
+            kind: self.badge.kind, color: UIColor(rgb: self.badge.colorRGB), number: self.badge.number,
+            frontLabel: self.badge.tooltipTitle + (isRussian ? ". Нажмите, чтобы перевернуть." : ". Tap to turn over."),
+            backLabel: (isRussian ? "Обратная сторона. " : "Reverse side. ") + self.badge.tooltipTitle
         )
-        self.cardView.addSubview(self.badgeHostView)
+        self.badgePreview = preview
+        self.scrollView.addSubview(preview)
+        if self.badge.kind == .standard {
+            let id = self.badge.documentId
+            self.artworkDisposables.add((self.context.engine.stickers.resolveInlineStickers(fileIds: [id])
+            |> deliverOnMainQueue).start(next: { [weak self, weak preview] files in
+                guard let self, let file = files[id] else { return }
+                let fetch = animationCacheFetchFile(context: self.context, userLocation: .other, userContentType: .sticker, resource: .media(media: .standalone(media: file), resource: file.resource), type: AnimationCacheAnimationType(file: file), keyframeOnly: true, customColor: file.isCustomTemplateEmoji ? .white : nil)
+                self.artworkDisposables.add(self.context.animationRenderer.loadFirstFrameAsImage(
+                    cache: self.context.animationCache, itemId: file.resource.id.stringRepresentation,
+                    size: CGSize(width: 256, height: 256), fetch: fetch, completion: { [weak preview] image in
+                        if let image { preview?.setFrontArtwork(image) }
+                    }
+                ))
+            }))
+        }
 
         self.badgePillGradient.colors = [
             UIColor(rgb: 0x57B5FF).cgColor,
@@ -124,18 +137,14 @@ final class IOExteraBadgeSheetController: ViewController {
         self.badgePillView.layer.insertSublayer(self.badgePillGradient, at: 0)
         self.badgePillView.layer.cornerRadius = 12.0
         self.badgePillView.clipsToBounds = true
-        self.cardView.addSubview(self.badgePillView)
+        self.scrollView.addSubview(self.badgePillView)
 
         self.badgePillLabel.font = Font.semibold(13.0)
         self.badgePillLabel.textColor = .white
         self.badgePillLabel.textAlignment = .center
-        if let number = self.badge.number {
-            self.badgePillLabel.text = "Arrow Badge #\(number)"
-        } else if self.badge.status == .developer {
-            self.badgePillLabel.text = "Developer Badge"
-        } else {
-            self.badgePillLabel.text = "Arrow Badge"
-        }
+        self.badgePillLabel.text = self.badge.tooltipTitle
+        self.badgePillLabel.adjustsFontSizeToFitWidth = true
+        self.badgePillLabel.minimumScaleFactor = 0.7
         self.badgePillView.addSubview(self.badgePillLabel)
         self.badgePillView.isHidden = false
 
@@ -162,7 +171,7 @@ final class IOExteraBadgeSheetController: ViewController {
             ))
             self.titleLabel.attributedText = full
         }
-        self.cardView.addSubview(self.titleLabel)
+        self.scrollView.addSubview(self.titleLabel)
 
         self.subtitleLabel.font = Font.regular(15.0)
         self.subtitleLabel.textColor = theme.list.itemSecondaryTextColor
@@ -175,12 +184,12 @@ final class IOExteraBadgeSheetController: ViewController {
         } else {
             self.subtitleLabel.text = "Supporters get exclusive access to multiple additional features."
         }
-        self.cardView.addSubview(self.subtitleLabel)
+        self.scrollView.addSubview(self.subtitleLabel)
 
         self.sectionHeaderLabel.font = Font.regular(13.0)
         self.sectionHeaderLabel.textColor = theme.list.sectionHeaderTextColor
         self.sectionHeaderLabel.text = "WHAT'S INCLUDED"
-        self.cardView.addSubview(self.sectionHeaderLabel)
+        self.scrollView.addSubview(self.sectionHeaderLabel)
 
         self.perksCardView.backgroundColor = theme.list.itemBlocksBackgroundColor
         self.perksCardView.layer.cornerRadius = 16.0
@@ -188,7 +197,7 @@ final class IOExteraBadgeSheetController: ViewController {
             self.perksCardView.layer.cornerCurve = .continuous
         }
         self.perksCardView.clipsToBounds = true
-        self.cardView.addSubview(self.perksCardView)
+        self.scrollView.addSubview(self.perksCardView)
 
         let perks: [(UIColor, String, String, String)] = [
             (UIColor(rgb: 0x007AFF), "checkmark.seal.fill", "Numbered Badge", "A badge with your number next to your name, visible to everyone on exteraGram."),
@@ -247,7 +256,7 @@ final class IOExteraBadgeSheetController: ViewController {
             self.actionButton.layer.cornerCurve = .continuous
         }
         self.actionButton.addTarget(self, action: #selector(self.closePressed), for: .touchUpInside)
-        self.cardView.addSubview(self.actionButton)
+        self.scrollView.addSubview(self.actionButton)
     }
 
     private func populateSparkles(color: UIColor) {
@@ -268,9 +277,19 @@ final class IOExteraBadgeSheetController: ViewController {
         }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
+    override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        self.badgeActivity.set((self.context.sharedContext.applicationBindings.applicationIsActive
+        |> distinctUntilChanged |> deliverOnMainQueue).start(next: { [weak self] active in
+            self?.badgePreview?.setVisible(active)
+        }))
         self.animateIn()
+    }
+
+    override public func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        self.badgeActivity.set(nil)
+        self.badgePreview?.setVisible(false)
     }
 
     @objc private func dimTapped() {
@@ -282,6 +301,11 @@ final class IOExteraBadgeSheetController: ViewController {
     }
 
     private func animateIn() {
+        if UIAccessibility.isReduceMotionEnabled {
+            self.dimView.alpha = 1.0
+            self.cardView.transform = .identity
+            return
+        }
         let cardHeight = self.cardView.bounds.height
         self.cardView.transform = CGAffineTransform(translationX: 0.0, y: max(240.0, cardHeight))
         UIView.animate(withDuration: 0.28, delay: 0.0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.0, options: [.allowUserInteraction]) {
@@ -291,6 +315,14 @@ final class IOExteraBadgeSheetController: ViewController {
     }
 
     private func animateOutAndDismiss() {
+        guard !self.isDismissing else { return }
+        self.isDismissing = true
+        self.badgeActivity.set(nil)
+        self.badgePreview?.setVisible(false)
+        if UIAccessibility.isReduceMotionEnabled {
+            self.dismiss()
+            return
+        }
         let cardHeight = self.cardView.bounds.height
         UIView.animate(withDuration: 0.22, delay: 0.0, options: [.curveEaseIn]) {
             self.dimView.alpha = 0.0
@@ -300,7 +332,7 @@ final class IOExteraBadgeSheetController: ViewController {
         }
     }
 
-    override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
+    override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
 
         self.dimView.frame = CGRect(origin: .zero, size: layout.size)
@@ -309,7 +341,7 @@ final class IOExteraBadgeSheetController: ViewController {
         let maxCardWidth = min(layout.size.width, 460.0)
         let innerWidth = maxCardWidth - sideInset * 2.0
 
-        self.closeCircleButton.frame = CGRect(x: 16.0, y: 16.0, width: 30.0, height: 30.0)
+        self.closeCircleButton.frame = CGRect(x: 12.0, y: 12.0, width: 44.0, height: 44.0)
 
         let starsHeight: CGFloat = 156.0
         self.starsView.frame = CGRect(x: 0.0, y: 0.0, width: maxCardWidth, height: starsHeight)
@@ -321,8 +353,9 @@ final class IOExteraBadgeSheetController: ViewController {
         }
 
         var y: CGFloat = 24.0
-        let badgeSize = CGSize(width: 84.0, height: 84.0)
-        self.badgeHostView.frame = CGRect(x: floor((maxCardWidth - badgeSize.width) / 2.0), y: y, width: badgeSize.width, height: badgeSize.height)
+        let badgeSide: CGFloat = 132.0
+        let badgeSize = CGSize(width: badgeSide, height: badgeSide)
+        self.badgePreview?.frame = CGRect(x: floor((maxCardWidth - badgeSize.width) / 2.0), y: y, width: badgeSize.width, height: badgeSize.height)
         y += badgeSize.height + 10.0
 
         if !self.badgePillView.isHidden {
@@ -371,6 +404,11 @@ final class IOExteraBadgeSheetController: ViewController {
         y += buttonHeight + max(16.0, layout.intrinsicInsets.bottom + 12.0)
 
         let cardX = floor((layout.size.width - maxCardWidth) / 2.0)
-        self.cardView.frame = CGRect(x: cardX, y: layout.size.height - y, width: maxCardWidth, height: y)
+        let maxHeight = max(0.0, layout.size.height - layout.safeInsets.top - 12.0)
+        let cardHeight = min(maxHeight, y)
+        self.cardView.frame = CGRect(x: cardX, y: layout.size.height - cardHeight, width: maxCardWidth, height: cardHeight)
+        self.scrollView.frame = self.cardView.bounds
+        self.scrollView.contentSize = CGSize(width: maxCardWidth, height: y)
+        self.scrollView.isScrollEnabled = y > cardHeight
     }
 }

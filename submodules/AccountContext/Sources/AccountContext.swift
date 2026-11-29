@@ -1482,6 +1482,8 @@ public final class ChatMessageFeedItemActions {
 }
 
 public protocol SharedAccountContext: AnyObject {
+    func makeIOChannelFeedController(context: AccountContext) -> ViewController?
+    func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved)
     var sharedContainerPath: String { get }
     var basePath: String { get }
     var networkArguments: NetworkInitializationArguments { get }
@@ -2318,6 +2320,13 @@ public protocol WalletCollectibleStickerHost: AnyObject {
 }
 
 public extension SharedAccountContext {
+    func makeIOChannelFeedController(context: AccountContext) -> ViewController? {
+        return nil
+    }
+
+    func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved) {
+    }
+
     func makePremiumGiftController(context: AccountContext, source: PremiumGiftSource, completion: (([EnginePeer.Id]) -> Signal<Never, TransferStarGiftError>)?) -> ViewController {
         return self.makePremiumGiftController(context: context, source: source, completion: completion, withdraw: nil)
     }

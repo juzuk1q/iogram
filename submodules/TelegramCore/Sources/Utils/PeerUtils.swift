@@ -373,7 +373,7 @@ public extension Peer {
         guard IOCoreConfig.current.showExteraBadges else {
             return nil
         }
-        return IOExteraBadges.shared.resolveBadge(forPeerId: self.id)
+        return IOExteraBadges.provider.resolveBadge(forPeerId: self.id)
     }
 
     var profileColor: PeerNameColor? {

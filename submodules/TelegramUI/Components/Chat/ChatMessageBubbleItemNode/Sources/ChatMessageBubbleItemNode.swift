@@ -832,6 +832,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
     private var credibilityIconContent: EmojiStatusComponent.Content?
     private var credibilityButtonNode: HighlightTrackingButtonNode?
     private var credibilityHighlightNode: ASImageNode?
+    private var exteraBadgeControl: IOExteraBadgeControl?
     
     // The author's third-party verification icon, left of the name.
     private var verificationIconView: ComponentHostView<Empty>?
@@ -948,6 +949,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                         containerSize: verificationIconView.bounds.size
                     )
                 }
+                self.exteraBadgeControl?.updateVisibility(self.visibilityStatus)
             }
         }
     }
@@ -1478,6 +1480,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     return .fail
                 }
                 
+                if let exteraBadgeControl = strongSelf.exteraBadgeControl, exteraBadgeControl.contains(point, from: strongSelf.view) {
+                    return .fail
+                }
+
                 if let boostButtonNode = strongSelf.boostButtonNode, boostButtonNode.frame.contains(point) {
                     return .fail
                 }
@@ -2670,6 +2676,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         }
         
         var currentCredibilityIcon: (EmojiStatusComponent.Content, UIColor?)?
+        var authorExteraBadge: IOExteraBadgeResolved?
         // The author's third-party verification icon, drawn left of the name. A channel's own posts carry no badges
         // beside its name (the chat header shows them), so it is the effective author's only.
         var authorVerificationIconFileId: Int64?
@@ -2803,16 +2810,19 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     if effectiveAuthor is TelegramChannel, let emojiStatus = effectiveAuthor.emojiStatus {
                         currentCredibilityIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: incoming ? item.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : item.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor, themeColor: color.withMultipliedAlpha(0.4), loopMode: .count(2)), nil)
                     }
-                } else if effectiveAuthor.isScam {
-                    currentCredibilityIcon = (.text(color: incoming ? item.presentationData.theme.theme.chat.message.incoming.scamColor : item.presentationData.theme.theme.chat.message.outgoing.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased()), nil)
-                } else if effectiveAuthor.isFake {
-                    currentCredibilityIcon = (.text(color: incoming ? item.presentationData.theme.theme.chat.message.incoming.scamColor : item.presentationData.theme.theme.chat.message.outgoing.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased()), nil)
-                } else if let emojiStatus = effectiveAuthor.emojiStatus {
-                    currentCredibilityIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: incoming ? item.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : item.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor, themeColor: color.withMultipliedAlpha(0.4), loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
-                } else if effectiveAuthor.isVerified {
-                    currentCredibilityIcon = (.verified(fillColor: item.presentationData.theme.theme.list.itemCheckColors.fillColor, foregroundColor: item.presentationData.theme.theme.list.itemCheckColors.foregroundColor, sizeType: .compact), nil)
-                } else if effectiveAuthor.isPremium {
-                    currentCredibilityIcon = (.premium(color: color.withMultipliedAlpha(0.4)), nil)
+                } else {
+                    if effectiveAuthor.isScam {
+                        currentCredibilityIcon = (.text(color: incoming ? item.presentationData.theme.theme.chat.message.incoming.scamColor : item.presentationData.theme.theme.chat.message.outgoing.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased()), nil)
+                    } else if effectiveAuthor.isFake {
+                        currentCredibilityIcon = (.text(color: incoming ? item.presentationData.theme.theme.chat.message.incoming.scamColor : item.presentationData.theme.theme.chat.message.outgoing.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased()), nil)
+                    } else if let emojiStatus = effectiveAuthor.emojiStatus {
+                        currentCredibilityIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: incoming ? item.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : item.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor, themeColor: color.withMultipliedAlpha(0.4), loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
+                    } else if effectiveAuthor.isVerified {
+                        currentCredibilityIcon = (.verified(fillColor: item.presentationData.theme.theme.list.itemCheckColors.fillColor, foregroundColor: item.presentationData.theme.theme.list.itemCheckColors.foregroundColor, sizeType: .compact), nil)
+                    } else if effectiveAuthor.isPremium {
+                        currentCredibilityIcon = (.premium(color: color.withMultipliedAlpha(0.4)), nil)
+                    }
+                    authorExteraBadge = EnginePeer(effectiveAuthor).ioExteraBadge
                 }
             }
             if let rawAuthorNameColor = authorNameColor {
@@ -3142,6 +3152,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                         credibilityIconWidth += 20.0
                     }
                 }
+                let exteraBadgeWidth: CGFloat = authorExteraBadge != nil ? 24.0 : 0.0
+                let totalCredibilityWidth = credibilityIconWidth + exteraBadgeWidth
                 
                 let rankBadgeSizeAndApply = rankBadgeLayout(TextNodeLayoutArguments(attributedString: rankBadgeString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0, maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 if rankBadgeSizeAndApply.0.size.width > 0.0 {
@@ -3178,7 +3190,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 
                 let verificationIconWidth = ChatMessageAuthorVerificationIcon.leadingWidth(iconSize: authorVerificationIcon != nil ? ChatMessageAuthorVerificationIcon.size : nil)
                 
-                var nameMaximumWidth = maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right - verificationIconWidth - credibilityIconWidth - rankBadgeSizeAndApply.0.size.width - closeButtonWidth
+                var nameMaximumWidth = maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right - verificationIconWidth - totalCredibilityWidth - rankBadgeSizeAndApply.0.size.width - closeButtonWidth
                 var bubblelessHeaderRunWidth: CGFloat = 0.0
                 if bubbleStyle.isBubbleless {
                     // Without a bubble the time leaves the corner and follows the name and its rank badge, on the name's
@@ -3190,10 +3202,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     let dateSizeAndApply = dateLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: timeText, font: dateFont, textColor: messageTheme.secondaryTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, maximumNodeWidth * 0.5), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                     var rankSpace: CGFloat = 0.0
                     if rankBadgeSizeAndApply.0.size.width > 0.0 {
-                        bubblelessHeaderRankOffset = credibilityIconWidth + chatMessageBubblelessHeaderTimeSpacing + chatMessageBubblelessHeaderRankSpacing
+                        bubblelessHeaderRankOffset = totalCredibilityWidth + chatMessageBubblelessHeaderTimeSpacing + chatMessageBubblelessHeaderRankSpacing
                         rankSpace = rankBadgeSizeAndApply.0.size.width + chatMessageBubblelessHeaderRankTrailingSpacing + chatMessageBubblelessHeaderTimeSpacing
                     }
-                    let dateOffset = CGPoint(x: credibilityIconWidth + chatMessageBubblelessHeaderTimeSpacing + rankSpace, y: floorToScreenPixels(nameFont.ascender - dateFont.ascender))
+                    let dateOffset = CGPoint(x: totalCredibilityWidth + chatMessageBubblelessHeaderTimeSpacing + rankSpace, y: floorToScreenPixels(nameFont.ascender - dateFont.ascender))
                     bubblelessHeaderRunWidth = dateOffset.x + dateSizeAndApply.0.size.width
                     
                     var views: (icon: UIImage, iconOrigin: CGPoint, size: CGSize, origin: CGPoint, apply: () -> TextNode)?
@@ -3210,7 +3222,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     bubblelessHeaderTime = BubblelessHeaderTime(dateSize: dateSizeAndApply.0.size, dateOffset: dateOffset, dateApply: dateSizeAndApply.1, views: views)
                     
                     // The time's run follows the name on its line.
-                    nameMaximumWidth -= bubblelessHeaderRunWidth - credibilityIconWidth
+                    nameMaximumWidth -= bubblelessHeaderRunWidth - totalCredibilityWidth
                 }
                 
                 let sizeAndApply = authorNameLayout(TextNodeLayoutArguments(attributedString: attributedString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0, nameMaximumWidth), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
@@ -3219,7 +3231,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 })
 
                 if let viaSuffix {
-                    let (viaLayout, _) = viaMeasureLayout(TextNodeLayoutArguments(attributedString: viaSuffix, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0, maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right - verificationIconWidth - credibilityIconWidth - rankBadgeSizeAndApply.0.size.width - closeButtonWidth), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+                    let (viaLayout, _) = viaMeasureLayout(TextNodeLayoutArguments(attributedString: viaSuffix, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0, maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right - verificationIconWidth - totalCredibilityWidth - rankBadgeSizeAndApply.0.size.width - closeButtonWidth), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                     viaWidth = viaLayout.size.width + 3.0
                 }
                 
@@ -3238,10 +3250,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     nameNodeOriginY += 5.0
                 }
                 
-                var headerSizeWidth = nameAvatarSpaceWidth + verificationIconWidth + nameNodeSizeApply.0.width + 8.0 + credibilityIconWidth + boostBadgeWidth + closeButtonWidth + bubbleWidthInsets
+                var headerSizeWidth = nameAvatarSpaceWidth + verificationIconWidth + nameNodeSizeApply.0.width + 8.0 + totalCredibilityWidth + boostBadgeWidth + closeButtonWidth + bubbleWidthInsets
                 if bubbleStyle.isBubbleless {
                     // The clipping node is as wide as the header, so it must hold the time's run.
-                    headerSizeWidth += max(0.0, bubblelessHeaderRunWidth - credibilityIconWidth)
+                    headerSizeWidth += max(0.0, bubblelessHeaderRunWidth - totalCredibilityWidth)
                 }
                 if hasTitleTopicNavigation {
                 } else if rankBadgeSizeAndApply.0.size.width > 0.0 {
@@ -4272,6 +4284,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 authorNameColor: authorNameColor,
                 layoutConstants: layoutConstants,
                 currentCredibilityIcon: currentCredibilityIcon,
+                authorExteraBadge: authorExteraBadge,
                 authorVerificationIcon: authorVerificationIcon,
                 rankBadgeNodeSizeApply: rankBadgeNodeSizeApply,
                 ephemeralBadgeNodeSizeApply: ephemeralBadgeNodeSizeApply,
@@ -4356,6 +4369,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         authorNameColor: UIColor?,
         layoutConstants: ChatMessageItemLayoutConstants,
         currentCredibilityIcon: (EmojiStatusComponent.Content, UIColor?)?,
+        authorExteraBadge: IOExteraBadgeResolved?,
         authorVerificationIcon: EmojiStatusComponent.Content?,
         rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?),
         ephemeralBadgeNodeSizeApply: (CGSize, CGSize, () -> TextNode?),
@@ -4939,6 +4953,45 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 strongSelf.credibilityHighlightNode = nil
             }
             
+            if let authorExteraBadge {
+                let exteraBadgeControl: IOExteraBadgeControl
+                var animateExteraBadgeFrame = true
+                if let current = strongSelf.exteraBadgeControl {
+                    exteraBadgeControl = current
+                } else {
+                    animateExteraBadgeFrame = false
+                    exteraBadgeControl = IOExteraBadgeControl()
+                    exteraBadgeControl.hitTestSlop = UIEdgeInsets(top: -4.0, left: -1.0, bottom: -4.0, right: -4.0)
+                    strongSelf.exteraBadgeControl = exteraBadgeControl
+                    strongSelf.clippingNode.view.addSubview(exteraBadgeControl)
+
+                    if animation.isAnimated {
+                        exteraBadgeControl.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                    }
+                }
+                let exteraBadgeSize = exteraBadgeControl.update(
+                    context: item.context,
+                    badge: authorExteraBadge,
+                    placeholderColor: incoming ? item.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : item.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor,
+                    themeColor: nameColor.withMultipliedAlpha(0.4),
+                    isVisibleForAnimations: strongSelf.visibilityStatus,
+                    useSharedAnimation: true,
+                    isInteractive: true
+                )
+                let baseIconMaxX = strongSelf.credibilityIconView?.frame.maxX ?? nameNode.frame.maxX
+                let exteraBadgeSpacing: CGFloat = strongSelf.credibilityIconView != nil ? 4.0 : 3.0
+                let exteraBadgeFrame = CGRect(origin: CGPoint(x: baseIconMaxX + exteraBadgeSpacing, y: nameNode.frame.minY + floor((nameNode.bounds.height - exteraBadgeSize.height) / 2.0)), size: exteraBadgeSize)
+                if !animateExteraBadgeFrame {
+                    let previousBaseX = strongSelf.credibilityIconView?.frame.maxX ?? previousNameNodeFrame.maxX
+                    exteraBadgeControl.frame = CGRect(origin: CGPoint(x: previousBaseX + exteraBadgeSpacing, y: previousNameNodeFrame.minY + floor((previousNameNodeFrame.height - exteraBadgeSize.height) / 2.0)), size: exteraBadgeSize)
+                }
+                animation.animator.updateFrame(layer: exteraBadgeControl.layer, frame: exteraBadgeFrame, completion: nil)
+            } else if let exteraBadgeControl = strongSelf.exteraBadgeControl {
+                strongSelf.exteraBadgeControl = nil
+                exteraBadgeControl.reset()
+                exteraBadgeControl.removeFromSuperview()
+            }
+
             var boostCount: Int = 0
             if incoming {
                 for attribute in item.message.attributes {
@@ -5214,6 +5267,13 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                         credibilityIconView?.removeFromSuperview()
                     })
                 }
+                if let exteraBadgeControl = strongSelf.exteraBadgeControl {
+                    strongSelf.exteraBadgeControl = nil
+                    exteraBadgeControl.reset()
+                    exteraBadgeControl.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.1, removeOnCompletion: false, completion: { [weak exteraBadgeControl] _ in
+                        exteraBadgeControl?.removeFromSuperview()
+                    })
+                }
                 if let verificationIconView = strongSelf.verificationIconView {
                     strongSelf.verificationIconView = nil
                     strongSelf.verificationIconComponent = nil
@@ -5246,6 +5306,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 strongSelf.rankBadgeNode = nil
                 strongSelf.credibilityIconView?.removeFromSuperview()
                 strongSelf.credibilityIconView = nil
+                strongSelf.exteraBadgeControl?.reset()
+                strongSelf.exteraBadgeControl?.removeFromSuperview()
+                strongSelf.exteraBadgeControl = nil
                 strongSelf.verificationIconView?.removeFromSuperview()
                 strongSelf.verificationIconView = nil
                 strongSelf.verificationIconComponent = nil
@@ -7478,6 +7541,10 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             return credibilityButtonNode.view
         }
         
+        if let exteraBadgeControl = self.exteraBadgeControl, exteraBadgeControl.contains(point, from: self.view) {
+            return exteraBadgeControl
+        }
+
         if let boostButtonNode = self.boostButtonNode, boostButtonNode.frame.contains(point) {
             return boostButtonNode.view
         }
@@ -8456,7 +8523,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 let headerNodes = [self.nameNode, self.bubblelessHeaderDateNode, self.bubblelessHeaderViewsIconNode, self.bubblelessHeaderViewsNode].compactMap { $0 }
                 // The header's badges and icons keep alphas of their own, so they are hidden rather than faded.
                 let badgeNodes: [ASDisplayNode?] = [self.nameAvatarNode, self.rankBackgroundNode, self.rankBadgeNode, self.ephemeralBadgeBackgroundNode, self.ephemeralBadgeTextNode, self.boostBadgeNode]
-                let badgeViews: [UIView?] = [self.nameNavigateButton, self.credibilityIconView, self.verificationIconView, self.ephemeralBadgeIconNode, self.boostIconNode]
+                let badgeViews: [UIView?] = [self.nameNavigateButton, self.credibilityIconView, self.exteraBadgeControl, self.verificationIconView, self.ephemeralBadgeIconNode, self.boostIconNode]
                 let headerBadgeLayers = badgeNodes.compactMap { $0?.layer } + badgeViews.compactMap { $0?.layer }
                 for headerNode in headerNodes {
                     transition.updateAlpha(node: headerNode, alpha: 0.0)

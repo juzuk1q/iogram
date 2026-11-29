@@ -88,6 +88,7 @@ private final class IOMainHubArguments {
     let openGhostPrivacy: () -> Void
     let openFilters: () -> Void
     let openBackup: () -> Void
+    let openFeed: () -> Void
     let syncBadges: () -> Void
     let openUrl: (String) -> Void
 
@@ -98,6 +99,7 @@ private final class IOMainHubArguments {
         openGhostPrivacy: @escaping () -> Void,
         openFilters: @escaping () -> Void,
         openBackup: @escaping () -> Void,
+        openFeed: @escaping () -> Void,
         syncBadges: @escaping () -> Void,
         openUrl: @escaping (String) -> Void
     ) {
@@ -107,6 +109,7 @@ private final class IOMainHubArguments {
         self.openGhostPrivacy = openGhostPrivacy
         self.openFilters = openFilters
         self.openBackup = openBackup
+        self.openFeed = openFeed
         self.syncBadges = syncBadges
         self.openUrl = openUrl
     }
@@ -128,6 +131,7 @@ private enum IOMainHubEntry: ItemListNodeEntry {
     case ghostCategory
     case filtersCategory(Int, Int)
     case backupCategory
+    case feedCategory
     case categoriesFooter
     case toolsHeader
     case syncBadges(Int)
@@ -140,7 +144,7 @@ private enum IOMainHubEntry: ItemListNodeEntry {
         switch self {
         case .headerInfo:
             return IOMainHubSection.header.rawValue
-        case .categoriesHeader, .generalCategory, .appearanceCategory, .chatsCategory, .ghostCategory, .filtersCategory, .backupCategory, .categoriesFooter:
+        case .categoriesHeader, .generalCategory, .appearanceCategory, .chatsCategory, .ghostCategory, .filtersCategory, .backupCategory, .feedCategory, .categoriesFooter:
             return IOMainHubSection.categories.rawValue
         case .toolsHeader, .syncBadges:
             return IOMainHubSection.tools.rawValue
@@ -159,7 +163,8 @@ private enum IOMainHubEntry: ItemListNodeEntry {
         case .ghostCategory: return 14
         case .filtersCategory: return 15
         case .backupCategory: return 16
-        case .categoriesFooter: return 17
+        case .feedCategory: return 17
+        case .categoriesFooter: return 18
         case .toolsHeader: return 30
         case .syncBadges: return 31
         case .linksHeader: return 50
@@ -209,6 +214,10 @@ private enum IOMainHubEntry: ItemListNodeEntry {
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.chatFolders, title: "Backup & Restore", label: ".json / .extera", sectionId: self.section, style: .blocks, action: {
                 arguments.openBackup()
             })
+        case .feedCategory:
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.channels, title: presentationData.strings.baseLanguageCode == "ru" ? "Лента" : "Feed", label: "", sectionId: self.section, style: .blocks, action: {
+                arguments.openFeed()
+            })
         case .categoriesFooter:
             return ItemListTextItem(presentationData: presentationData, text: .plain("Configure speed boosts, avatar geometry, stickers, Ghost Mode, Anti-Recall, disappearing media protection, and exteraGram badges."), sectionId: self.section)
         case .toolsHeader:
@@ -257,6 +266,11 @@ public func ioSettingsController(context: AccountContext) -> ViewController {
         openBackup: {
             pushControllerImpl?(ioBackupSettingsController(context: context))
         },
+        openFeed: {
+            if let controller = context.sharedContext.makeIOChannelFeedController(context: context) {
+                pushControllerImpl?(controller)
+            }
+        },
         syncBadges: {
             let _ = (Signal<(Int, Bool), NoError> { subscriber in
                 IOExteraBadges.shared.syncIfNeeded(force: true) { count, success in
@@ -303,6 +317,7 @@ public func ioSettingsController(context: AccountContext) -> ViewController {
             .ghostCategory,
             .filtersCategory(settings.blockedKeywords.count, settings.shadowBannedPeerIds.count),
             .backupCategory,
+            .feedCategory,
             .categoriesFooter,
             .toolsHeader,
             .syncBadges(cachedCount),

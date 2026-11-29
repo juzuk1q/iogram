@@ -117,9 +117,10 @@ public final class NewsFeedPostComponent: Component {
     public let contextMenu: ((View, ContextGesture) -> Void)?
     /// A floating avatar over this row moved (`floatingAvatarFrames`).
     public let floatingAvatarsChanged: (() -> Void)?
+    public let showsReactions: Bool
     public let action: () -> Void
 
-    public init(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, peer: EnginePeer, messages: [EngineMessage], timestamp: Int32, loading: NewsFeedRowLoading, fresh: NewsFreshSegment? = nil, reduceMotion: Bool = false, fading: Bool = false, appearTime: Double? = nil, swipe: NewsPostSwipe? = nil, displayMode: NewsFeedDisplayMode = .compact, expanded: NewsFeedPostExpandedContent? = nil, contextMenu: ((View, ContextGesture) -> Void)? = nil, floatingAvatarsChanged: (() -> Void)? = nil, action: @escaping () -> Void) {
+    public init(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, peer: EnginePeer, messages: [EngineMessage], timestamp: Int32, loading: NewsFeedRowLoading, fresh: NewsFreshSegment? = nil, reduceMotion: Bool = false, fading: Bool = false, appearTime: Double? = nil, swipe: NewsPostSwipe? = nil, displayMode: NewsFeedDisplayMode = .compact, expanded: NewsFeedPostExpandedContent? = nil, contextMenu: ((View, ContextGesture) -> Void)? = nil, floatingAvatarsChanged: (() -> Void)? = nil, showsReactions: Bool = false, action: @escaping () -> Void) {
         self.context = context
         self.theme = theme
         self.strings = strings
@@ -138,6 +139,7 @@ public final class NewsFeedPostComponent: Component {
         self.expanded = expanded
         self.contextMenu = contextMenu
         self.floatingAvatarsChanged = floatingAvatarsChanged
+        self.showsReactions = showsReactions
         self.action = action
     }
 
@@ -160,7 +162,7 @@ public final class NewsFeedPostComponent: Component {
         if lhs.peer != rhs.peer {
             return false
         }
-        if lhs.messages != rhs.messages {
+        if lhs.messages != rhs.messages || lhs.showsReactions != rhs.showsReactions {
             return false
         }
         if lhs.timestamp != rhs.timestamp {
@@ -202,6 +204,8 @@ public final class NewsFeedPostComponent: Component {
         private let title = ComponentView<Empty>()
         private let credibilityIcon = ComponentView<Empty>()
         private let time = ComponentView<Empty>()
+        private var reactionsView: UIStackView?
+        private var reactionIcons: [Int64: ComponentHostView<Empty>] = [:]
         private let text = ComponentView<Empty>()
         private let thumbnailView = TransformImageView()
         private let videoLabel = UILabel()
@@ -1726,14 +1730,17 @@ public final class NewsFeedPostComponent: Component {
                 self.updateTimeTimer()
             }
 
-            let rowSize: CGSize
-            let separatorFrame: CGRect
+            var rowSize: CGSize
+            var separatorFrame: CGRect
             let postText: NSAttributedString
             if component.displayMode == .expanded, let expanded = component.expanded {
                 (rowSize, separatorFrame, postText) = self.updateExpanded(component: component, content: expanded, availableSize: availableSize, timeText: timeText, transition: transition)
             } else {
                 (rowSize, separatorFrame, postText) = self.updateCompact(component: component, availableSize: availableSize, timeText: timeText, transition: transition)
             }
+            let reactionsHeight = self.updateFeedReactions(component, x: separatorFrame.minX, y: rowSize.height, width: separatorFrame.width, transition: transition)
+            rowSize.height += reactionsHeight
+            separatorFrame.origin.y += reactionsHeight
             if let origin {
                 self.morph(from: origin, to: component.displayMode, transition: transition)
                 self.suspendInteractionWhileMorphing(transition: transition)
@@ -1825,6 +1832,88 @@ public final class NewsFeedPostComponent: Component {
                 self.playReturnAppear(appearTime: appearTime, rises: !component.reduceMotion)
             }
             return rowSize
+        }
+
+        private func updateFeedReactions(_ component: NewsFeedPostComponent, x: CGFloat, y: CGFloat, width: CGFloat, transition: ComponentTransition) -> CGFloat {
+            guard component.showsReactions, width > 0.0, let reactions = component.messages.lazy.compactMap({ message in
+                message.effectiveReactions(isTags: false).flatMap { $0.isEmpty ? nil : $0 }
+            }).first else {
+                self.reactionsView?.removeFromSuperview()
+                self.reactionsView = nil
+                self.reactionIcons.removeAll()
+                return 0
+            }
+
+            let reactionsView: UIStackView
+            let frameTransition: ComponentTransition
+            if let current = self.reactionsView {
+                reactionsView = current
+                frameTransition = transition
+                for view in current.arrangedSubviews {
+                    view.removeFromSuperview()
+                }
+            } else {
+                reactionsView = UIStackView()
+                reactionsView.spacing = 6
+                reactionsView.isUserInteractionEnabled = false
+                self.reactionsView = reactionsView
+                self.lensView.addSubview(reactionsView)
+                frameTransition = .immediate
+            }
+
+            let theme = component.theme
+            var usedWidth: CGFloat = 0
+            var usedIcons: Set<Int64> = []
+            for (index, reaction) in reactions.enumerated() {
+                let symbol: String?
+                switch reaction.value {
+                case let .builtin(emoji): symbol = emoji
+                case .stars: symbol = "⭐"
+                case .custom: symbol = nil
+                }
+                let label = UILabel()
+                label.font = Font.medium(12)
+                label.textColor = theme.list.itemSecondaryTextColor
+                label.text = symbol.map { "\($0) \(reaction.count)" } ?? String(reaction.count)
+                let labelWidth = ceil(label.intrinsicContentSize.width)
+                let chipWidth = labelWidth + (symbol == nil ? 35 : 16)
+                let reserve: CGFloat = index < reactions.count - 1 ? 32 : 0
+                if usedWidth + chipWidth + reserve > width {
+                    let overflow = UILabel()
+                    overflow.font = Font.medium(12)
+                    overflow.textColor = theme.list.itemSecondaryTextColor
+                    overflow.text = "+\(reactions.count - index)"
+                    let overflowWidth = ceil(overflow.intrinsicContentSize.width)
+                    if usedWidth + overflowWidth <= width {
+                        reactionsView.addArrangedSubview(overflow)
+                        usedWidth += overflowWidth + reactionsView.spacing
+                    }
+                    break
+                }
+                let chip = UIView()
+                chip.backgroundColor = theme.list.itemAccentColor.withAlphaComponent(0.10)
+                chip.layer.cornerRadius = 12
+                chip.widthAnchor.constraint(equalToConstant: chipWidth).isActive = true
+                label.frame = CGRect(x: symbol == nil ? 26 : 8, y: 0, width: labelWidth + 1, height: 24)
+                chip.addSubview(label)
+                if case let .custom(fileId) = reaction.value {
+                    let icon = self.reactionIcons[fileId] ?? ComponentHostView<Empty>()
+                    self.reactionIcons[fileId] = icon
+                    usedIcons.insert(fileId)
+                    let _ = icon.update(transition: .immediate, component: AnyComponent(EmojiStatusComponent(
+                        context: component.context, animationCache: component.context.animationCache, animationRenderer: component.context.animationRenderer,
+                        content: .animation(content: .customEmoji(fileId: fileId), size: CGSize(width: 18, height: 18), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(0)),
+                        isVisibleForAnimations: false, action: nil
+                    )), environment: {}, containerSize: CGSize(width: 16, height: 16))
+                    icon.frame = CGRect(x: 7, y: 4, width: 16, height: 16)
+                    chip.addSubview(icon)
+                }
+                reactionsView.addArrangedSubview(chip)
+                usedWidth += chipWidth + reactionsView.spacing
+            }
+            self.reactionIcons = self.reactionIcons.filter { usedIcons.contains($0.key) }
+            frameTransition.setFrame(view: reactionsView, frame: CGRect(x: x, y: y, width: max(0, usedWidth - reactionsView.spacing), height: 24))
+            return usedWidth > 0.0 ? 32 : 0
         }
 
         /// Content seen through a lens: magnified, blurred and faded, settling on one critically damped spring

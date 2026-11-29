@@ -87,6 +87,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var chatListController: ChatListController?
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
+    private var channelFeedSettingsDisposable: Disposable?
+    private var showsCalls = false
+    private var showsNews = false
     
     private var permissionsDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
@@ -150,6 +153,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     }
     
     deinit {
+        self.channelFeedSettingsDisposable?.dispose()
         self.permissionsDisposable?.dispose()
         self.presentationDataDisposable?.dispose()
         self.applicationInFocusDisposable?.dispose()
@@ -236,7 +240,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
     }
 
-    public func addRootControllers(showCallsTab: Bool, showNewsTab: Bool) {
+    public func addRootControllers(showCallsTab: Bool, showNewsTab: Bool, showChannelFeedTab: Bool = false) {
+        self.showsCalls = showCallsTab
+        self.showsNews = showNewsTab
         let tabBarController = TabBarControllerImpl(theme: self.presentationData.theme, strings: self.presentationData.strings)
         tabBarController.navigationPresentation = .master
         let chatListController = self.context.sharedContext.makeChatListController(context: self.context, location: .chatList(groupId: .root), controlsHistoryPreload: true, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: !GlobalExperimentalSettings.isAppStoreBuild)
@@ -250,8 +256,8 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         
         var controllers: [ViewController] = []
         
-        if let customTab = self.makeCustomTabController() {
-            self.customTabController = customTab
+        self.customTabController = showChannelFeedTab ? IOChannelFeedScreen(context: self.context) : self.makeCustomTabController()
+        if let customTab = self.customTabController {
             controllers.append(customTab)
         }
         if showCallsTab {
@@ -290,9 +296,19 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         self.accountSettingsController = accountSettingsController
         self.rootTabController = tabBarController
         self.pushViewController(tabBarController, animated: false)
+        self.channelFeedSettingsDisposable = (ioChannelFeedSettings(accountManager: self.context.sharedContext.accountManager, accountId: self.context.account.id)
+        |> map { $0.showInTabs }
+        |> distinctUntilChanged
+        |> deliverOnMainQueue).start(next: { [weak self] show in
+            guard let self, show != (self.customTabController is IOChannelFeedScreen) else { return }
+            self.customTabController = show ? IOChannelFeedScreen(context: self.context) : self.makeCustomTabController()
+            self.updateRootControllers(showCallsTab: self.showsCalls, showNewsTab: self.showsNews)
+        })
     }
         
     public func updateRootControllers(showCallsTab: Bool, showNewsTab: Bool) {
+        self.showsCalls = showCallsTab
+        self.showsNews = showNewsTab
         guard let rootTabController = self.rootTabController as? TabBarControllerImpl else {
             return
         }

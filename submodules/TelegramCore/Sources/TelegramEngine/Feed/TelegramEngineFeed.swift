@@ -11,6 +11,11 @@ public let newsFeedApiIsAvailable = true
 public let newsFeedApiIsAvailable = false
 #endif
 
+public struct EngineFeedChannel: Equatable {
+    public let peer: EnginePeer
+    public let isArchived: Bool
+}
+
 public extension TelegramEngine {
     final class Feed {
         private let account: Account
@@ -21,6 +26,37 @@ public extension TelegramEngine {
 
         public func addedFeedContext(filterId: Int32, source: AddedFeedSource) -> AddedFeedContext {
             return AddedFeedContext(account: self.account, filterId: filterId, source: source)
+        }
+
+        public func subscribedChannels() -> Signal<[EngineFeedChannel], NoError> {
+            let account = self.account
+            func isSubscribedChannel(_ peer: Peer) -> Bool {
+                guard let channel = peer as? TelegramChannel, case .broadcast = channel.info else {
+                    return false
+                }
+                return channel.participationStatus == .member
+            }
+            func channels(groupId: PeerGroupId, archived: Bool, count: Int) -> Signal<[EngineFeedChannel], NoError> {
+                return account.postbox.tailChatListView(groupId: groupId, filterPredicate: nil, count: count, summaryComponents: ChatListEntrySummaryComponents(), extractCachedData: nil, accountPeerId: account.peerId)
+                |> mapToSignal { view, _ -> Signal<[EngineFeedChannel], NoError> in
+                    if view.earlierIndex != nil {
+                        return channels(groupId: groupId, archived: archived, count: count * 2)
+                    }
+                    // Rendering the chat list clips entries across holes. Keep subscribed channels from the
+                    // whole stored list available while that dialog hole is open or the account is offline.
+                    return account.postbox.transaction { transaction in
+                        transaction.getChatListPeers(groupId: groupId, filterPredicate: nil, additionalFilter: isSubscribedChannel).map { peer in
+                            return EngineFeedChannel(peer: EnginePeer(peer), isArchived: archived)
+                        }
+                    }
+                }
+            }
+            return combineLatest(channels(groupId: .root, archived: false, count: 128), channels(groupId: Namespaces.PeerGroup.archive, archived: true, count: 128))
+            |> map { main, archive in
+                var seen = Set<EnginePeer.Id>()
+                return (main + archive).filter { seen.insert($0.peer.id).inserted }
+            }
+            |> distinctUntilChanged
         }
 
         public func forYouFeedContext() -> ForYouFeedContext {

@@ -12,6 +12,7 @@ import TelegramStringFormatting
 import AccountContext
 import ChatListSearchItemHeader
 import AnimatedAvatarSetNode
+import EmojiStatusComponent
 
 private func callDurationString(strings: PresentationStrings, duration: Int32) -> String {
     if duration < 60 {
@@ -204,6 +205,7 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
 
     private let titleNode: TextNode
     private var credibilityIconNode: ASImageNode?
+    private var exteraBadgeControl: IOExteraBadgeControl?
     private let statusNode: TextNode
     private let dateNode: TextNode
     private let typeIconNode: ASImageNode
@@ -512,6 +514,7 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
             
             let premiumConfiguration = PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 })
             var currentCredibilityIconImage: UIImage?
+            var exteraBadge: IOExteraBadgeResolved?
             if let peer = item.topMessage.peers[item.topMessage.id.peerId], peer.id != item.context.account.peerId {
                 if peer.isScam {
                     currentCredibilityIconImage = PresentationResourcesChatList.scamIcon(item.presentationData.theme, strings: item.presentationData.strings, type: .regular)
@@ -522,11 +525,17 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
                 } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
                     currentCredibilityIconImage = PresentationResourcesChatList.premiumIcon(item.presentationData.theme)
                 }
+                if conferenceAvatars.count <= 1 {
+                    exteraBadge = peer.ioExteraBadge
+                }
             }
             
             var additionalTitleInset: CGFloat = 0.0
             if let currentCredibilityIconImage = currentCredibilityIconImage {
                 additionalTitleInset += 3.0 + currentCredibilityIconImage.size.width
+            }
+            if exteraBadge != nil {
+                additionalTitleInset += 24.0
             }
             
             let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: titleAttributedString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, params.width - additionalTitleInset - leftInset - dateRightInset - dateLayout.size.width - (item.editing ? -30.0 : 10.0)), height: CGFloat.infinity), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
@@ -735,6 +744,32 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
                                 credibilityIconNode.removeFromSupernode()
                             }
                             
+                            if let exteraBadge {
+                                let exteraBadgeControl: IOExteraBadgeControl
+                                if let current = strongSelf.exteraBadgeControl {
+                                    exteraBadgeControl = current
+                                } else {
+                                    exteraBadgeControl = IOExteraBadgeControl()
+                                    strongSelf.exteraBadgeControl = exteraBadgeControl
+                                    strongSelf.containerNode.view.addSubview(exteraBadgeControl)
+                                }
+                                let badgeSize = exteraBadgeControl.update(
+                                    context: item.context,
+                                    badge: exteraBadge,
+                                    placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor,
+                                    themeColor: item.presentationData.theme.list.itemAccentColor,
+                                    isVisibleForAnimations: true,
+                                    useSharedAnimation: true,
+                                    isInteractive: !item.editing
+                                )
+                                let credibilityOffset: CGFloat = (strongSelf.credibilityIconNode?.supernode != nil && currentCredibilityIconImage != nil) ? ((currentCredibilityIconImage?.size.width ?? 0.0) + 4.0) : 0.0
+                                transition.updateFrame(view: exteraBadgeControl, frame: CGRect(origin: CGPoint(x: titleFrame.maxX + 4.0 + credibilityOffset, y: floorToScreenPixels(titleFrame.midY - badgeSize.height / 2.0)), size: badgeSize))
+                            } else if let exteraBadgeControl = strongSelf.exteraBadgeControl {
+                                strongSelf.exteraBadgeControl = nil
+                                exteraBadgeControl.reset()
+                                exteraBadgeControl.removeFromSuperview()
+                            }
+
                             let _ = dateApply()
                             transition.updateFrameAdditive(node: strongSelf.dateNode, frame: CGRect(origin: CGPoint(x: editingOffset + revealOffset + params.width - dateRightInset - dateLayout.size.width, y: floor((nodeLayout.contentSize.height - dateLayout.size.height) / 2.0) + 2.0), size: dateLayout.size))
                             
@@ -774,7 +809,17 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
                             strongSelf.infoButtonNode.accessibilityLabel = item.presentationData.strings.Conversation_Info
                             strongSelf.infoButtonNode.accessibilityTraits = .button
                             
-                            strongSelf.accessibilityArea.accessibilityCustomActions = [UIAccessibilityCustomAction(name: item.presentationData.strings.Common_Delete, target: strongSelf, selector: #selector(strongSelf.performLocalAccessibilityCustomAction(_:)))]
+                            var accessibilityCustomActions: [UIAccessibilityCustomAction] = [UIAccessibilityCustomAction(name: item.presentationData.strings.Common_Delete, target: strongSelf, selector: #selector(strongSelf.performLocalAccessibilityCustomAction(_:)))]
+                            if !item.editing, let exteraBadge {
+                                accessibilityCustomActions.append(UIAccessibilityCustomAction(name: exteraBadge.tooltipTitle, actionHandler: { [weak strongSelf] _ in
+                                    guard let exteraBadgeControl = strongSelf?.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled else {
+                                        return false
+                                    }
+                                    exteraBadgeControl.performAction()
+                                    return true
+                                }))
+                            }
+                            strongSelf.accessibilityArea.accessibilityCustomActions = accessibilityCustomActions
                             
                             strongSelf.setRevealOptions((left: [], right: [ItemListRevealOption(key: 0, title: item.presentationData.strings.Common_Delete, icon: .none, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.list.itemSecondaryTextColor, isDestructive: true)]))
                             strongSelf.setRevealOptionsOpened(item.revealed, animated: animated)
@@ -863,6 +908,10 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
             }
             
             transition.updateFrameAdditive(node: self.titleNode, frame: CGRect(origin: CGPoint(x: revealOffset + leftInset, y: self.titleNode.frame.minY), size: self.titleNode.bounds.size))
+            if let exteraBadgeControl = self.exteraBadgeControl {
+                let credibilityOffset: CGFloat = (self.credibilityIconNode?.supernode != nil) ? ((self.credibilityIconNode?.bounds.width ?? 0.0) + 4.0) : 0.0
+                transition.updateFrame(view: exteraBadgeControl, frame: CGRect(origin: CGPoint(x: revealOffset + leftInset + self.titleNode.bounds.size.width + 4.0 + credibilityOffset, y: exteraBadgeControl.frame.minY), size: exteraBadgeControl.frame.size))
+            }
             
             transition.updateFrameAdditive(node: self.statusNode, frame: CGRect(origin: CGPoint(x: revealOffset + leftInset, y: self.statusNode.frame.minY), size: self.statusNode.bounds.size))
             

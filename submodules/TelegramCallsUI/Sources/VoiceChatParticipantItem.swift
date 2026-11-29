@@ -269,6 +269,7 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
     private let statusNode: VoiceChatParticipantStatusNode
     private let expandedStatusNode: VoiceChatParticipantStatusNode
     private var credibilityIconView: ComponentHostView<Empty>?
+    private var exteraBadgeControl: IOExteraBadgeControl?
     
     private var avatarTransitionNode: ASImageNode?
     private var avatarListContainerNode: ASDisplayNode?
@@ -377,6 +378,9 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
                 return false
             }
             if strongSelf.actionButtonNode.frame.contains(location) {
+                return false
+            }
+            if let exteraBadgeControl = strongSelf.exteraBadgeControl, exteraBadgeControl.contains(location, from: strongSelf.containerNode.view) {
                 return false
             }
             return true
@@ -864,6 +868,11 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
                 }
             }
             
+            let exteraBadge = item.peer.ioExteraBadge
+            if exteraBadge != nil {
+                titleIconsWidth += 24.0
+            }
+
             var expandedRightInset: CGFloat = 30.0
             if item.peer.smallProfileImage != nil {
                 expandedRightInset = 0.0
@@ -1020,6 +1029,7 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
                     transition.updateFrame(node: strongSelf.statusNode, frame: CGRect(origin: CGPoint(x: leftInset, y: strongSelf.titleNode.frame.maxY + titleSpacing), size: statusLayout))
                     transition.updateFrame(node: strongSelf.expandedStatusNode, frame: CGRect(origin: CGPoint(x: leftInset, y: strongSelf.titleNode.frame.maxY + titleSpacing), size: expandedStatusLayout))
                     
+                    var nextTitleIconX = leftInset + titleLayout.size.width + 3.0
                     if let credibilityIcon = credibilityIcon {
                         let animationCache = item.context.animationCache
                         let animationRenderer = item.context.animationRenderer
@@ -1048,12 +1058,54 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
                             containerSize: CGSize(width: 20.0, height: 20.0)
                         )
                         
-                        transition.updateFrame(view: credibilityIconView, frame: CGRect(origin: CGPoint(x: leftInset + titleLayout.size.width + 3.0, y: verticalInset + floor((titleFrame.height - iconSize.height) / 2.0)), size: iconSize))
+                        let iconFrame = CGRect(origin: CGPoint(x: nextTitleIconX, y: verticalInset + floor((titleFrame.height - iconSize.height) / 2.0)), size: iconSize)
+                        transition.updateFrame(view: credibilityIconView, frame: iconFrame)
+                        nextTitleIconX = iconFrame.maxX + 4.0
                     } else if let credibilityIconView = strongSelf.credibilityIconView {
                         strongSelf.credibilityIconView = nil
                         credibilityIconView.removeFromSuperview()
                     }
                     
+                    if let exteraBadge {
+                        let exteraBadgeControl: IOExteraBadgeControl
+                        var badgeTransition: ComponentTransition = .immediate
+                        if let current = strongSelf.exteraBadgeControl {
+                            exteraBadgeControl = current
+                            badgeTransition = ComponentTransition(transition)
+                        } else {
+                            exteraBadgeControl = IOExteraBadgeControl()
+                            strongSelf.offsetContainerNode.view.addSubview(exteraBadgeControl)
+                            strongSelf.exteraBadgeControl = exteraBadgeControl
+                        }
+                        let iconSize = exteraBadgeControl.update(
+                            context: item.context,
+                            badge: exteraBadge,
+                            placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor,
+                            themeColor: item.presentationData.theme.list.itemAccentColor,
+                            isVisibleForAnimations: true,
+                            useSharedAnimation: true,
+                            isInteractive: true,
+                            transition: badgeTransition
+                        )
+                        transition.updateFrame(view: exteraBadgeControl, frame: CGRect(origin: CGPoint(x: nextTitleIconX, y: verticalInset + floor((titleFrame.height - iconSize.height) / 2.0)), size: iconSize))
+                        strongSelf.accessibilityCustomActions = [
+                            UIAccessibilityCustomAction(name: exteraBadge.tooltipTitle, actionHandler: { [weak strongSelf] _ in
+                                guard let exteraBadgeControl = strongSelf?.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled else {
+                                    return false
+                                }
+                                exteraBadgeControl.performAction()
+                                return true
+                            })
+                        ]
+                    } else {
+                        if let exteraBadgeControl = strongSelf.exteraBadgeControl {
+                            strongSelf.exteraBadgeControl = nil
+                            exteraBadgeControl.reset()
+                            exteraBadgeControl.removeFromSuperview()
+                        }
+                        strongSelf.accessibilityCustomActions = nil
+                    }
+
                     transition.updateFrameAsPositionAndBounds(node: strongSelf.avatarNode, frame: avatarFrame)
                     
                     let blobFrame = avatarFrame.insetBy(dx: -14.0, dy: -14.0)

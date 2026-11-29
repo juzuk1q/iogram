@@ -57,6 +57,7 @@ import ChatMessageItem
 import ChatMessageItemImpl
 import ChatRecentActionsController
 import PeerInfoScreen
+import NewsScreen
 import ChatQrCodeScreen
 import QrStudioScreen
 import UndoUI
@@ -2152,6 +2153,22 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         handleTextLinkActionImpl(context: context, peerId: peerId, navigateDisposable: navigateDisposable, controller: controller, action: action, itemLink: itemLink)
     }
     
+    public func makeIOChannelFeedController(context: AccountContext) -> ViewController? {
+        return IOChannelFeedScreen(context: context)
+    }
+
+    public func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved) {
+        let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: badge.peerId))
+        |> deliverOnMainQueue).start(next: { [weak self] peer in
+            guard let self else {
+                return
+            }
+            let presentation = self.currentPresentationData.with { $0 }
+            let title = peer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder) ?? badge.tooltipTitle
+            self.mainWindow?.presentInGlobalOverlay(IOExteraBadgeSheetController(context: context, peerTitle: title, badge: badge, isSelf: badge.peerId == context.account.peerId, presentationData: presentation))
+        })
+    }
+
     public func makePeerInfoController(context: AccountContext, updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?, peer: EnginePeer, mode: PeerInfoControllerMode, avatarInitiallyExpanded: Bool, fromChat: Bool, requestsContext: PeerInvitationImportersContext?) -> ViewController? {
         let controller = peerInfoControllerImpl(context: context, updatedPresentationData: updatedPresentationData, peer: peer, mode: mode, avatarInitiallyExpanded: avatarInitiallyExpanded, isOpenedFromChat: fromChat)
         controller?.navigationPresentation = .modalInLargeLayout

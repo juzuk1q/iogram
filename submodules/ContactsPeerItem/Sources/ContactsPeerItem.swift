@@ -511,6 +511,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
     private var emojiStatusIconComponent: EmojiStatusComponent?
     private var exteraBadgeView: ComponentHostView<Empty>?
     private var exteraBadgeComponent: EmojiStatusComponent?
+    private var displayedExteraBadge: IOExteraBadgeResolved?
     public let statusNode: TextNodeWithEntities
     private var statusIconNode: ASImageNode?
     private var badgeBackgroundNode: ASImageNode?
@@ -896,6 +897,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
             var emojiStatusIcon: EmojiStatusComponent.Content?
             var emojiStatusParticleColor: UIColor?
             var exteraBadge: EmojiStatusComponent.Content?
+            var resolvedExteraBadge: IOExteraBadgeResolved?
             
             switch item.peer {
             case let .peer(peer, _):
@@ -920,6 +922,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                         verifiedIcon = .animation(content: .customEmoji(fileId: verificationIconFileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(0))
                     }
                     if let badge = peer.ioExteraBadge {
+                        resolvedExteraBadge = badge
                         exteraBadge = .animation(content: .customEmoji(fileId: badge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
                     }
                 }
@@ -1780,6 +1783,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                                     strongSelf.exteraBadgeView = exteraBadgeView
                                 }
                                 
+                                strongSelf.displayedExteraBadge = resolvedExteraBadge
                                 let exteraBadgeComponent = EmojiStatusComponent(
                                     context: item.context,
                                     animationCache: animationCache,
@@ -1788,8 +1792,12 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                                     particleColor: nil,
                                     isVisibleForAnimations: strongSelf.visibilityStatus,
                                     useSharedAnimation: true,
-                                    action: nil,
-                                    emojiFileUpdated: nil
+                                    action: item.selection != .none || item.editing.editing ? nil : { [weak strongSelf, context = item.context] in
+                                        guard let badge = strongSelf?.displayedExteraBadge else { return }
+                                        context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                                    },
+                                    emojiFileUpdated: nil,
+                                    tag: item.selection != .none || item.editing.editing ? nil : item.context
                                 )
                                 strongSelf.exteraBadgeComponent = exteraBadgeComponent
                                 
@@ -1806,6 +1814,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                             } else if let exteraBadgeView = strongSelf.exteraBadgeView {
                                 strongSelf.exteraBadgeView = nil
                                 strongSelf.exteraBadgeComponent = nil
+                                strongSelf.displayedExteraBadge = nil
                                 exteraBadgeView.removeFromSuperview()
                             }
                             
@@ -2157,8 +2166,12 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                                 revealOptions = peerRevealOptions
                             }
                             var accessibilityCustomActionsKey: [String] = revealOptions.map { "\($0.key):\($0.title)" }
+                            let badgeActionTitle = item.selection == .none && !item.editing.editing ? resolvedExteraBadge?.tooltipTitle : nil
                             if item.contextAction != nil {
                                 accessibilityCustomActionsKey.append("more:\(item.presentationData.strings.Common_More)")
+                            }
+                            if let badgeActionTitle {
+                                accessibilityCustomActionsKey.append("badge:\(badgeActionTitle)")
                             }
                             if strongSelf.accessibilityCustomActionsKey != accessibilityCustomActionsKey {
                                 strongSelf.accessibilityCustomActionsKey = accessibilityCustomActionsKey
@@ -2178,6 +2191,13 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                                             return false
                                         }
                                         contextAction(strongSelf.containerNode, nil, nil)
+                                        return true
+                                    }))
+                                }
+                                if let badgeActionTitle {
+                                    accessibilityCustomActions.append(UIAccessibilityCustomAction(name: badgeActionTitle, actionHandler: { [weak strongSelf] _ in
+                                        guard let action = strongSelf?.exteraBadgeComponent?.action else { return false }
+                                        action()
                                         return true
                                     }))
                                 }

@@ -73,6 +73,7 @@ final class NewsFeedListView: UIView {
     var onVisibleRowsChanged: (() -> Void)?
     var onScrollingEnded: (() -> Void)?
     var onWillBeginDragging: (() -> Void)?
+    var onDidEndDragging: (() -> Void)?
     /// After a programmatic scroll (which fires no visible-window callback): re-read rows with settled geometry.
     var onProgrammaticScroll: (() -> Void)?
 
@@ -108,6 +109,7 @@ final class NewsFeedListView: UIView {
                 return
             }
             self.isDragging = false
+            self.onDidEndDragging?()
             // A release without momentum is where scrolling ends; with momentum, `didEndScrolling` reports the
             // end (a `.stepped` deceleration too). Snapping here mid-fling would halt it.
             if !self.coreList.isScrollDecelerating {
@@ -433,6 +435,7 @@ final class NewsFeedListView: UIView {
         self.onVisibleRowsChanged = nil
         self.onScrollingEnded = nil
         self.onWillBeginDragging = nil
+        self.onDidEndDragging = nil
         self.onProgrammaticScroll = nil
         self.isUserInteractionEnabled = false
     }

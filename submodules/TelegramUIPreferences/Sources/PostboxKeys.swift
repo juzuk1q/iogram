@@ -68,6 +68,7 @@ private enum ApplicationSpecificSharedDataKeyValues: Int32 {
     case chatSettings = 22
     case newsFeedSettings = 23
     case ioSettings = 24
+    case ioChannelFeed = 25
 }
 
 public struct ApplicationSpecificSharedDataKeys {
@@ -96,6 +97,7 @@ public struct ApplicationSpecificSharedDataKeys {
     public static let chatSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificSharedDataKeyValues.chatSettings.rawValue)
     public static let newsFeedSettings: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.newsFeedSettings.rawValue)
     public static let ioSettings: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.ioSettings.rawValue)
+    public static let ioChannelFeed: EngineDataBuffer = applicationSpecificSharedDataKey(ApplicationSpecificSharedDataKeyValues.ioChannelFeed.rawValue)
 }
 
 private enum ApplicationSpecificItemCacheCollectionIdValues: Int8 {

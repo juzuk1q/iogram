@@ -1521,6 +1521,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     var statusIconComponent: EmojiStatusComponent?
     var exteraBadgeView: ComponentHostView<Empty>?
     var exteraBadgeComponent: EmojiStatusComponent?
+    private var displayedExteraBadge: IOExteraBadgeResolved?
     let hiddenPeerIconNode: ASImageNode
     let mutedIconNode: ASImageNode
     var itemTagList: ComponentView<Empty>?
@@ -2683,6 +2684,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             var currentVerifiedIconContent: EmojiStatusComponent.Content?
             var currentStatusIconContent: EmojiStatusComponent.Content?
             var currentExteraBadgeContent: EmojiStatusComponent.Content?
+            var resolvedExteraBadge: IOExteraBadgeResolved?
             var currentStatusIconParticleColor: UIColor?
             var currentSecretIconImage: UIImage?
             var currentMessageTypeIcon: UIImage?
@@ -3809,6 +3811,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                 currentVerifiedIconContent = .animation(content: .customEmoji(fileId: verificationIconFileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(0))
                             }
                             if let exteraBadge = peer.ioExteraBadge {
+                                resolvedExteraBadge = exteraBadge
                                 currentExteraBadgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
                             }
                         }
@@ -3843,6 +3846,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         currentVerifiedIconContent = .animation(content: .customEmoji(fileId: verificationIconFileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(0))
                     }
                     if let exteraBadge = peer.ioExteraBadge {
+                        resolvedExteraBadge = exteraBadge
                         currentExteraBadgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
                     }
                 }
@@ -5546,6 +5550,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             strongSelf.mainContentContainerNode.view.addSubview(exteraBadgeView)
                         }
                         
+                        strongSelf.displayedExteraBadge = resolvedExteraBadge
                         let exteraBadgeComponent = EmojiStatusComponent(
                             context: item.context,
                             animationCache: item.interaction.animationCache,
@@ -5553,7 +5558,11 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             content: currentExteraBadgeContent,
                             isVisibleForAnimations: strongSelf.visibilityStatus,
                             useSharedAnimation: true,
-                            action: nil
+                            action: item.editing ? nil : { [weak strongSelf, context = item.context] in
+                                guard let badge = strongSelf?.displayedExteraBadge else { return }
+                                context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                            },
+                            tag: item.editing ? nil : item.context
                         )
                         strongSelf.exteraBadgeComponent = exteraBadgeComponent
                         
@@ -5570,6 +5579,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     } else if let exteraBadgeView = strongSelf.exteraBadgeView {
                         strongSelf.exteraBadgeView = nil
                         strongSelf.exteraBadgeComponent = nil
+                        strongSelf.displayedExteraBadge = nil
                         exteraBadgeView.removeFromSuperview()
                     }
                     
@@ -5805,12 +5815,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     
                     let hasOpenAppAction = actionButtonTitleNodeLayoutAndApply != nil
                     let hasMoreAction = strongSelf.contextContainer.isGestureEnabled
+                    let badgeActionTitle = item.editing ? nil : resolvedExteraBadge?.tooltipTitle
                     var accessibilityCustomActionsKey: [String] = customActionOptions.map { "\($0.key):\($0.name)" }
                     if hasOpenAppAction {
                         accessibilityCustomActionsKey.append("open:\(item.presentationData.strings.ChatList_InlineButtonOpenApp)")
                     }
                     if hasMoreAction {
                         accessibilityCustomActionsKey.append("more:\(item.presentationData.strings.Common_More)")
+                    }
+                    if let badgeActionTitle {
+                        accessibilityCustomActionsKey.append("badge:\(badgeActionTitle)")
                     }
                     if strongSelf.accessibilityCustomActionsKey != accessibilityCustomActionsKey {
                         strongSelf.accessibilityCustomActionsKey = accessibilityCustomActionsKey
@@ -5832,6 +5846,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                                     return false
                                 }
                                 activateChatPreview(item, nil, strongSelf.contextContainer, nil, nil)
+                                return true
+                            }))
+                        }
+                        if let badgeActionTitle {
+                            accessibilityCustomActions.append(UIAccessibilityCustomAction(name: badgeActionTitle, actionHandler: { [weak strongSelf] _ in
+                                guard let action = strongSelf?.exteraBadgeComponent?.action else { return false }
+                                action()
                                 return true
                             }))
                         }

@@ -535,16 +535,26 @@ public final class PeerListItemComponent: Component {
         }
         
         fileprivate var rowAccessibilityCustomActions: [UIAccessibilityCustomAction]? {
-            guard let component = self.component, let inlineActions = component.inlineActions, !inlineActions.actions.isEmpty else {
+            guard let component = self.component else {
                 return nil
             }
             // The swipe options, as the row's actions.
-            return inlineActions.actions.map { inlineAction in
+            var actions: [UIAccessibilityCustomAction] = (component.inlineActions?.actions ?? []).map { inlineAction in
                 return UIAccessibilityCustomAction(name: inlineAction.title, actionHandler: { _ in
                     inlineAction.action()
                     return true
                 })
             }
+            if let exteraBadgeControl = self.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled, let badgeTitle = exteraBadgeControl.currentBadge?.tooltipTitle {
+                actions.append(UIAccessibilityCustomAction(name: badgeTitle, actionHandler: { [weak self] _ in
+                    guard let exteraBadgeControl = self?.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled else {
+                        return false
+                    }
+                    exteraBadgeControl.performAction()
+                    return true
+                }))
+            }
+            return actions.isEmpty ? nil : actions
         }
         
         private let swipeOptionContainer: ListItemSwipeOptionContainer
@@ -559,6 +569,7 @@ public final class PeerListItemComponent: Component {
         private var avatarImageView: UIImageView?
         private let avatarButtonView: HighlightTrackingButton
         private var avatarIcon: ComponentView<Empty>?
+        private var exteraBadgeControl: IOExteraBadgeControl?
         
         private var avatarComponentView: ComponentView<Empty>?
         
@@ -674,6 +685,15 @@ public final class PeerListItemComponent: Component {
                 self.state?.updated(transition: mappedTransition)
             }
             
+            self.shouldBegin = { [weak self] point in
+                guard let self else {
+                    return true
+                }
+                if let exteraBadgeControl = self.exteraBadgeControl, exteraBadgeControl.contains(point, from: self) {
+                    return false
+                }
+                return true
+            }
             self.activated = { [weak self] gesture, _ in
                 guard let self, let component = self.component, let peer = component.peer else {
                     gesture.cancel()
@@ -1008,6 +1028,7 @@ public final class PeerListItemComponent: Component {
             
             var statusIcon: EmojiStatusComponent.Content?
             var particleColor: UIColor?
+            let exteraBadge: IOExteraBadgeResolved? = (component.style == .generic || component.style == .share) ? component.peer?.ioExteraBadge : nil
             if let peer = component.peer {
                 if peer.isScam {
                     statusIcon = .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_ScamAccount.uppercased())
@@ -1210,6 +1231,9 @@ public final class PeerListItemComponent: Component {
             if statusIcon != nil {
                 titleAvailableWidth -= 14.0
             }
+            if exteraBadge != nil {
+                titleAvailableWidth -= 24.0
+            }
             
             let titleSize = self.title.update(
                 transition: .immediate,
@@ -1347,13 +1371,45 @@ public final class PeerListItemComponent: Component {
                         avatarIconView.isUserInteractionEnabled = false
                         self.containerButton.addSubview(avatarIconView)
                     }
-                    avatarIconTransition.setFrame(view: avatarIconView, frame: CGRect(origin: CGPoint(x: nextTitleIconOriginX + 4.0, y: floorToScreenPixels(titleFrame.midY - iconSize.height / 2.0)), size: iconSize))
+                    let avatarIconFrame = CGRect(origin: CGPoint(x: nextTitleIconOriginX + 4.0, y: floorToScreenPixels(titleFrame.midY - iconSize.height / 2.0)), size: iconSize)
+                    avatarIconTransition.setFrame(view: avatarIconView, frame: avatarIconFrame)
+                    nextTitleIconOriginX = avatarIconFrame.maxX
                 }
             } else if let avatarIcon = self.avatarIcon {
                 self.avatarIcon = nil
                 avatarIcon.view?.removeFromSuperview()
             }
             
+            if let exteraBadge {
+                let exteraBadgeControl: IOExteraBadgeControl
+                var exteraBadgeTransition = transition
+                if let current = self.exteraBadgeControl {
+                    exteraBadgeControl = current
+                } else {
+                    exteraBadgeTransition = transition.withAnimation(.none)
+                    exteraBadgeControl = IOExteraBadgeControl()
+                    self.exteraBadgeControl = exteraBadgeControl
+                    self.containerButton.addSubview(exteraBadgeControl)
+                }
+                let exteraBadgeSize = exteraBadgeControl.update(
+                    context: component.context,
+                    badge: exteraBadge,
+                    placeholderColor: component.theme.list.mediaPlaceholderColor,
+                    themeColor: component.theme.list.itemAccentColor,
+                    isVisibleForAnimations: true,
+                    useSharedAnimation: true,
+                    isInteractive: component.selectionState == .none && component.isEnabled,
+                    transition: exteraBadgeTransition
+                )
+                let exteraBadgeFrame = CGRect(origin: CGPoint(x: nextTitleIconOriginX + 4.0, y: floorToScreenPixels(titleFrame.midY - exteraBadgeSize.height / 2.0)), size: exteraBadgeSize)
+                exteraBadgeTransition.setFrame(view: exteraBadgeControl, frame: exteraBadgeFrame)
+                nextTitleIconOriginX = exteraBadgeFrame.maxX
+            } else if let exteraBadgeControl = self.exteraBadgeControl {
+                self.exteraBadgeControl = nil
+                exteraBadgeControl.reset()
+                exteraBadgeControl.removeFromSuperview()
+            }
+
             if let labelView = self.label.view {
                 var iconLabelOffset: CGFloat = 0.0
                 

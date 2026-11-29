@@ -40,6 +40,7 @@ private final class AccountPeerContextItemNode: ASDisplayNode, ContextMenuCustom
     private let textNode: ImmediateTextNode
     private let avatarNode: AvatarNode
     private let emojiStatusView: ComponentView<Empty>
+    private var exteraBadgeControl: IOExteraBadgeControl?
     
     init(presentationData: PresentationData, item: AccountPeerContextItem, getController: @escaping () -> ContextControllerProtocol?, actionSelected: @escaping (ContextMenuActionResult) -> Void) {
         self.item = item
@@ -89,8 +90,14 @@ private final class AccountPeerContextItemNode: ASDisplayNode, ContextMenuCustom
         
         self.avatarNode.setPeer(context: self.item.context, account: self.item.account, theme: self.presentationData.theme, peer: self.item.peer)
         
+        let exteraBadge = self.item.peer.ioExteraBadge
         if self.item.peer.emojiStatus != nil {
             rightTextInset += 32.0
+        } else if case let .user(user) = self.item.peer, user.isPremium {
+            rightTextInset += 28.0
+        }
+        if exteraBadge != nil {
+            rightTextInset += 28.0
         }
     
         let textSize = self.textNode.updateLayout(CGSize(width: constrainedWidth - sideInset - rightTextInset, height: .greatestFiniteMagnitude))
@@ -112,6 +119,7 @@ private final class AccountPeerContextItemNode: ASDisplayNode, ContextMenuCustom
                     iconContent = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 28.0, height: 28.0), placeholderColor: self.presentationData.theme.list.mediaPlaceholderColor, themeColor: self.presentationData.theme.list.itemAccentColor, loopMode: .forever)
                 }
             }
+            var nextIconX = textFrame.maxX + 2.0
             if let iconContent {
                 let emojiStatusSize = self.emojiStatusView.update(
                     transition: .immediate,
@@ -130,8 +138,53 @@ private final class AccountPeerContextItemNode: ASDisplayNode, ContextMenuCustom
                     if view.superview == nil {
                         self.view.addSubview(view)
                     }
-                    transition.updateFrame(view: view, frame: CGRect(origin: CGPoint(x: textFrame.maxX + 2.0, y: textFrame.minY + floor((textFrame.height - emojiStatusSize.height) / 2.0)), size: emojiStatusSize))
+                    let iconFrame = CGRect(origin: CGPoint(x: nextIconX, y: textFrame.minY + floor((textFrame.height - emojiStatusSize.height) / 2.0)), size: emojiStatusSize)
+                    transition.updateFrame(view: view, frame: iconFrame)
+                    nextIconX = iconFrame.maxX + 4.0
                 }
+            } else {
+                self.emojiStatusView.view?.removeFromSuperview()
+            }
+
+            if let exteraBadge {
+                let exteraBadgeControl: IOExteraBadgeControl
+                var badgeTransition = transition
+                if let current = self.exteraBadgeControl {
+                    exteraBadgeControl = current
+                } else {
+                    badgeTransition = .immediate
+                    exteraBadgeControl = IOExteraBadgeControl()
+                    self.exteraBadgeControl = exteraBadgeControl
+                    self.view.addSubview(exteraBadgeControl)
+                }
+                let badgeSize = exteraBadgeControl.update(
+                    context: self.item.context,
+                    badge: exteraBadge,
+                    placeholderColor: self.presentationData.theme.list.mediaPlaceholderColor,
+                    themeColor: self.presentationData.theme.list.itemAccentColor,
+                    pointSize: CGSize(width: 28.0, height: 28.0),
+                    containerSize: CGSize(width: 24.0, height: 24.0),
+                    isVisibleForAnimations: true,
+                    useSharedAnimation: true,
+                    isInteractive: true
+                )
+                badgeTransition.updateFrame(view: exteraBadgeControl, frame: CGRect(origin: CGPoint(x: nextIconX, y: textFrame.minY + floor((textFrame.height - badgeSize.height) / 2.0)), size: badgeSize))
+                self.buttonNode.accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: exteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
+                        guard let exteraBadgeControl = self?.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled else {
+                            return false
+                        }
+                        exteraBadgeControl.performAction()
+                        return true
+                    })
+                ]
+            } else {
+                if let exteraBadgeControl = self.exteraBadgeControl {
+                    self.exteraBadgeControl = nil
+                    exteraBadgeControl.reset()
+                    exteraBadgeControl.removeFromSuperview()
+                }
+                self.buttonNode.accessibilityCustomActions = nil
             }
             
             transition.updateFrame(node: self.avatarNode, frame: CGRect(origin: CGPoint(x: iconSideInset + floor((standardIconWidth - iconSize.width) / 2.0), y: floor((size.height - iconSize.height) / 2.0)), size: iconSize))

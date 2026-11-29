@@ -11,9 +11,13 @@ swift_library(
     ],
     deps = [
         "//submodules/AsyncDisplayKit",
+        "//submodules/AvatarNode",
         "//submodules/Display",
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/ComponentFlow",
+        "//submodules/CounterControllerTitleView",
+        "//submodules/TelegramUI/Components/EmojiStatusComponent",
+        "//submodules/TelegramUI/Components/EntityKeyboard",
         "//submodules/Components/ComponentDisplayAdapters",
         "//submodules/AccountContext",
         "//submodules/TelegramCore",

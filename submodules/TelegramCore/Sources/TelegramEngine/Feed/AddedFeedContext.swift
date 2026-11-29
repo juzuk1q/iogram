@@ -77,6 +77,8 @@ public enum AddedFeedSource {
     case server
     /// Built on the device from the subscribed channels' local history.
     case localChannels
+    /// The standalone Feed's selected channels and independent read position.
+    case configuredChannels(ids: Signal<[EnginePeer.Id], NoError>, readFilterId: Int32, allowsHistoryRequests: Signal<Bool, NoError>)
 }
 
 private final class AddedFeedContextImpl: AddedFeedContextSource {
@@ -418,6 +420,8 @@ public final class AddedFeedContext {
         /// The read mark the current window opened with (nil after a jump to the newest): the list opens
         /// there, and it stays put while reading.
         public var windowReadMarkPosition: EngineFeedPosition?
+        /// Unread posts across the configured channels' loaded windows, including posts beyond the UI page.
+        public var localUnreadCount: Int = 0
     }
 
     private let queue: Queue = .mainQueue()
@@ -443,6 +447,8 @@ public final class AddedFeedContext {
                 return AddedFeedSourceBox(source: AddedFeedContextImpl(queue: queue, account: account, filterId: filterId))
             case .localChannels:
                 return AddedFeedSourceBox(source: LocalChannelsFeedContextImpl(queue: queue, account: account))
+            case let .configuredChannels(ids, readFilterId, allowsHistoryRequests):
+                return AddedFeedSourceBox(source: LocalChannelsFeedContextImpl(queue: queue, account: account, configuredChannelIds: ids, readFilterId: readFilterId, allowsHistoryRequests: allowsHistoryRequests))
             }
         })
     }

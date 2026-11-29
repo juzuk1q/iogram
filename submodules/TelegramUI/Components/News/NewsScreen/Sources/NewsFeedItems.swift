@@ -56,6 +56,7 @@ struct NewsFeedItemEnvironment {
     let rowModeOverrides: Set<AnyHashable>
     /// The content an expanded row needs, per post (its first message and its identity).
     let expandedContent: ((EngineMessage, AnyHashable) -> NewsFeedPostExpandedContent?)?
+    var showsReactions = false
 
     /// The mode a post's row shows: the feed's, unless a swipe switched that row.
     func rowDisplayMode(_ identity: AnyHashable) -> NewsFeedDisplayMode {
@@ -169,6 +170,7 @@ func newsPostItem(entry: EngineFeedEntry, messages: [EngineMessage.Id: EngineMes
             }
         },
         floatingAvatarsChanged: environment.floatingAvatarsChanged,
+        showsReactions: environment.showsReactions,
         action: {
             if !isLeaving {
                 openPost(peer, messageId)

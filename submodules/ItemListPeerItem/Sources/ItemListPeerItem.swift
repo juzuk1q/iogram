@@ -764,6 +764,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
     private var verifiedIconComponent: EmojiStatusComponent?
     private var verifiedIconView: ComponentHostView<Empty>?
     private var exteraBadgeComponent: EmojiStatusComponent?
+    private var displayedExteraBadge: IOExteraBadgeResolved?
     private var exteraBadgeView: ComponentHostView<Empty>?
     private var switchNode: SwitchNode?
     private var checkNode: ASImageNode?
@@ -966,6 +967,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
             var credibilityParticleColor: UIColor?
             var verifiedIcon: EmojiStatusComponent.Content?
             var exteraBadge: EmojiStatusComponent.Content?
+            var resolvedExteraBadge: IOExteraBadgeResolved?
             
             if case .threatSelfAsSaved = item.aliasHandling, item.peer.id == item.context.accountPeerId {
             } else {
@@ -990,6 +992,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                     verifiedIcon = .animation(content: .customEmoji(fileId: verificationIconFileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(0))
                 }
                 if let badge = item.peer.ioExteraBadge {
+                    resolvedExteraBadge = badge
                     exteraBadge = .animation(content: .customEmoji(fileId: badge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
                 }
             }
@@ -1374,8 +1377,17 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                     // The swipe options and the long-press menu as custom actions, through the gestures' own paths. Built
                     // only when their names change (layout runs often; the handlers read the current item when invoked).
                     var accessibilityActionNames: [String] = peerRevealOptions.map { $0.title }
+                    let badgeActionTitle: String?
+                    if case .account = item.context {
+                        badgeActionTitle = resolvedExteraBadge?.tooltipTitle
+                    } else {
+                        badgeActionTitle = nil
+                    }
                     if item.contextAction != nil {
                         accessibilityActionNames.append(item.presentationData.strings.Common_More)
+                    }
+                    if let badgeActionTitle {
+                        accessibilityActionNames.append("badge:\(badgeActionTitle)")
                     }
                     if strongSelf.accessibilityActionNames != accessibilityActionNames {
                         strongSelf.accessibilityActionNames = accessibilityActionNames
@@ -1386,6 +1398,13 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                                     return false
                                 }
                                 contextAction(strongSelf.containerNode, nil)
+                                return true
+                            }))
+                        }
+                        if let badgeActionTitle {
+                            accessibilityCustomActions.append(UIAccessibilityCustomAction(name: badgeActionTitle, actionHandler: { [weak strongSelf] _ in
+                                guard let action = strongSelf?.exteraBadgeComponent?.action else { return false }
+                                action()
                                 return true
                             }))
                         }
@@ -1653,6 +1672,13 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                             strongSelf.exteraBadgeView = exteraBadgeView
                         }
                         
+                        let badgeContext: AccountContext?
+                        if case let .account(context) = item.context {
+                            badgeContext = context
+                        } else {
+                            badgeContext = nil
+                        }
+                        strongSelf.displayedExteraBadge = resolvedExteraBadge
                         let exteraBadgeComponent = EmojiStatusComponent(
                             postbox: item.context.engine.account.postbox,
                             energyUsageSettings: item.context.energyUsageSettings,
@@ -1663,8 +1689,14 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                             particleColor: nil,
                             isVisibleForAnimations: strongSelf.visibilityStatus,
                             useSharedAnimation: true,
-                            action: nil,
-                            emojiFileUpdated: nil
+                            action: badgeContext.map { context in
+                                { [weak strongSelf] in
+                                    guard let badge = strongSelf?.displayedExteraBadge else { return }
+                                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                                }
+                            },
+                            emojiFileUpdated: nil,
+                            tag: badgeContext
                         )
                         strongSelf.exteraBadgeComponent = exteraBadgeComponent
                         let iconSize = exteraBadgeView.update(
@@ -1680,6 +1712,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                     } else if let exteraBadgeView = strongSelf.exteraBadgeView {
                         strongSelf.exteraBadgeView = nil
                         strongSelf.exteraBadgeComponent = nil
+                        strongSelf.displayedExteraBadge = nil
                         exteraBadgeView.removeFromSuperview()
                     }
                     

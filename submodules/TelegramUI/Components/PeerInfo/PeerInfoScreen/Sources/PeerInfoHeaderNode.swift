@@ -398,9 +398,6 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         
         super.init()
         
-        self.titleExteraBadgeView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.exteraBadgeTapped)))
-        self.titleExpandedExteraBadgeView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.exteraBadgeTapped)))
-        
         requestUpdateLayoutImpl = { [weak self] in
             self?.requestUpdateLayout?(false)
         }
@@ -522,14 +519,6 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         self.navigateToForum?()
     }
     
-    @objc private func exteraBadgeTapped() {
-        guard let badge = self.currentExteraBadge else {
-            return
-        }
-        let sourceView = self.isAvatarExpanded ? self.titleExpandedExteraBadgeView : self.titleExteraBadgeView
-        self.displayExteraBadgeInfo?(sourceView, badge)
-    }
-
     func invokeDisplayPremiumIntro() {
         self.displayPremiumIntro?(self.isAvatarExpanded ? self.titleExpandedCredibilityIconView : self.titleCredibilityIconView, nil, .never(), self.isAvatarExpanded)
     }

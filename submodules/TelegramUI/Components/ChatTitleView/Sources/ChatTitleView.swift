@@ -834,7 +834,6 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         self.titleStatusIconView.isUserInteractionEnabled = false
         
         self.titleExteraBadgeView = ComponentHostView()
-        self.titleExteraBadgeView.isUserInteractionEnabled = false
         
         self.activityNode = ChatTitleActivityNode()
         self.button = HighlightTrackingButtonNode()
@@ -1029,8 +1028,14 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         let titleExteraBadgeContent: EmojiStatusComponent.Content
         if let titleExteraBadge = self.titleExteraBadge {
             titleExteraBadgeContent = .animation(content: .customEmoji(fileId: titleExteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: self.theme.list.mediaPlaceholderColor, themeColor: self.theme.list.itemAccentColor, loopMode: .forever)
+            self.accessibilityCustomActions = [UIAccessibilityCustomAction(name: titleExteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
+                guard let self, let badge = self.titleExteraBadge else { return false }
+                self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge)
+                return true
+            })]
         } else {
             titleExteraBadgeContent = .none
+            self.accessibilityCustomActions = nil
         }
         let titleExteraBadgeSize = self.titleExteraBadgeView.update(
             transition: .immediate,
@@ -1041,7 +1046,10 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
                 content: titleExteraBadgeContent,
                 isVisibleForAnimations: true,
                 useSharedAnimation: true,
-                action: nil
+                action: self.titleExteraBadge == nil ? nil : { [weak self] in
+                    guard let self, let badge = self.titleExteraBadge else { return }
+                    self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge)
+                }
             )),
             environment: {},
             containerSize: CGSize(width: 20.0, height: 20.0)
@@ -1220,6 +1228,10 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if !self.isUserInteractionEnabled {
             return nil
+        }
+        if self.titleExteraBadge != nil, self.titleExteraBadgeView.superview != nil,
+           let badgeView = self.titleExteraBadgeView.hitTest(self.convert(point, to: self.titleExteraBadgeView), with: event) {
+            return badgeView
         }
         if self.button.frame.contains(point) {
             return self.button.view

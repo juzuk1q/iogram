@@ -592,6 +592,7 @@ public final class ChatTitleComponent: Component {
         private var verifiedIcon: ComponentView<Empty>?
         private var statusIcon: ComponentView<Empty>?
         private var exteraBadge: ComponentView<Empty>?
+        private var resolvedExteraBadge: IOExteraBadgeResolved?
         
         private var presenceManager: PeerPresenceStatusManager?
         
@@ -652,10 +653,15 @@ public final class ChatTitleComponent: Component {
         }
         
         @objc private func onTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {
-            if let (gesture, _) = recognizer.lastRecognizedGestureAndLocation {
+            if let (gesture, location) = recognizer.lastRecognizedGestureAndLocation {
                 switch gesture {
                 case .tap:
-                    self.component?.tapped()
+                    if let component = self.component, let badge = self.resolvedExteraBadge, let view = self.exteraBadge?.view,
+                       !view.isHidden, view.bounds.contains(view.convert(location, from: recognizer.view)) {
+                        component.context.sharedContext.presentIOExteraBadge(context: component.context, badge: badge)
+                    } else {
+                        self.component?.tapped()
+                    }
                 case .longTap:
                     self.component?.longTapped()
                 default:
@@ -1412,6 +1418,16 @@ public final class ChatTitleComponent: Component {
                 }
             }
             
+            self.resolvedExteraBadge = titleExteraBadge
+            if let titleExteraBadge {
+                self.accessibilityCustomActions = [UIAccessibilityCustomAction(name: titleExteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
+                    guard let self, let badge = self.resolvedExteraBadge, let context = self.component?.context else { return false }
+                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                    return true
+                })]
+            } else {
+                self.accessibilityCustomActions = nil
+            }
             var exteraBadgeSize: CGSize?
             if let titleExteraBadge {
                 let exteraBadge: ComponentView<Empty>

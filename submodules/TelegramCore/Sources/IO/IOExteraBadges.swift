@@ -47,13 +47,42 @@ public struct IOExteraBadgeProfile: Codable, Equatable, Sendable {
     public let number: Int32?
 }
 
+public enum IOExteraBadgeKind: Equatable, Sendable {
+    case standard
+    case arrow
+}
+
+public protocol IOExteraBadgeProvider: Sendable {
+    func resolveBadge(forPeerId peerId: PeerId) -> IOExteraBadgeResolved?
+}
+
 public struct IOExteraBadgeResolved: Equatable, Sendable {
+    public let kind: IOExteraBadgeKind
+    public let colorRGB: UInt32
     public let documentId: Int64
     public let text: String?
     public let status: IOExteraProfileStatus
     public let number: Int32?
+    private let rawPeerId: Int64
+
+    public var peerId: PeerId {
+        return PeerId(self.rawPeerId)
+    }
+
+    public init(peerId: PeerId, documentId: Int64, text: String?, status: IOExteraProfileStatus, number: Int32?, kind: IOExteraBadgeKind = .standard, colorRGB: UInt32? = nil) {
+        self.rawPeerId = peerId.toInt64()
+        self.documentId = documentId
+        self.text = text
+        self.status = status
+        self.number = number
+        self.kind = kind
+        self.colorRGB = colorRGB ?? (kind == .arrow ? 0x55B5F8 : 0x697CE4)
+    }
 
     public var tooltipTitle: String {
+        if self.kind == .arrow {
+            return self.number.map { "Arrow Badge #\($0)" } ?? "Arrow Badge"
+        }
         switch self.status {
         case .developer:
             return "exteraGram Developer"
@@ -94,8 +123,9 @@ private struct IOExteraBadgeCacheSnapshot: Codable {
     var lastSyncTime: TimeInterval
 }
 
-public final class IOExteraBadges: @unchecked Sendable {
+public final class IOExteraBadges: IOExteraBadgeProvider, @unchecked Sendable {
     public static let shared = IOExteraBadges()
+    public static let provider: any IOExteraBadgeProvider = IOExteraBadges.shared
 
     public static let devBadgeDocumentId: Int64 = 5359407509327085568
     public static let supporterBadgeDocumentId: Int64 = 5391059537102927631
@@ -185,6 +215,7 @@ public final class IOExteraBadges: @unchecked Sendable {
         let bareId = peerId.id._internalGetInt64Value()
         if !isUser && Self.trustedChatIds.contains(bareId) {
             return IOExteraBadgeResolved(
+                peerId: peerId,
                 documentId: Self.trustedBadgeDocumentId,
                 text: "Trusted plugin source",
                 status: .default,
@@ -202,16 +233,19 @@ public final class IOExteraBadges: @unchecked Sendable {
 
         if let badge = profile.badge, badge.documentId != 0 {
             return IOExteraBadgeResolved(
+                peerId: peerId,
                 documentId: badge.documentId,
                 text: badge.text,
                 status: profile.status,
-                number: profile.number
+                number: profile.number,
+                kind: badge.documentId == Self.supporterBadgeDocumentId ? .arrow : .standard
             )
         }
 
         switch profile.status {
         case .developer:
             return IOExteraBadgeResolved(
+                peerId: peerId,
                 documentId: Self.devBadgeDocumentId,
                 text: nil,
                 status: .developer,
@@ -219,10 +253,12 @@ public final class IOExteraBadges: @unchecked Sendable {
             )
         case .supporter:
             return IOExteraBadgeResolved(
+                peerId: peerId,
                 documentId: Self.supporterBadgeDocumentId,
                 text: nil,
                 status: .supporter,
-                number: profile.number
+                number: profile.number,
+                kind: .arrow
             )
         case .default, .other:
             return nil

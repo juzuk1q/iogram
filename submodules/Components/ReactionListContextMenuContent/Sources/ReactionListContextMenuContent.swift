@@ -368,7 +368,7 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
     private static let reactionIconImage: UIImage? = generateTintedImage(image: UIImage(bundleImageName: "Chat/Message/MenuReactionIcon"), color: .white)?.withRenderingMode(.alwaysTemplate)
     
     private final class ReactionsTabNode: ASDisplayNode, ASScrollViewDelegate {
-        private final class ItemNode: HighlightTrackingButtonNode {
+        private final class ItemNode: HighlightTrackingButtonNode, UIGestureRecognizerDelegate {
             let context: AccountContext
             let displayReadTimestamps: Bool
             let displayReactionIcon: Bool
@@ -381,6 +381,7 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
             let textLabelNode: ImmediateTextNode
             let readIconView: UIImageView
             var credibilityIconView: ComponentView<Empty>?
+            var exteraBadgeControl: IOExteraBadgeControl?
 
             private var reactionLayer: InlineStickerItemLayer?
             private var iconFrame: CGRect?
@@ -455,6 +456,7 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
                 let longTapRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(self.longTapGesture(_:)))
                 longTapRecognizer.isEnabled = false
                 longTapRecognizer.cancelsTouchesInView = true
+                longTapRecognizer.delegate = self
                 self.view.addGestureRecognizer(longTapRecognizer)
                 self.longTapRecognizer = longTapRecognizer
             }
@@ -463,6 +465,13 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
                 self.fileDisposable?.dispose()
             }
             
+            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                if gestureRecognizer === self.longTapRecognizer, let exteraBadgeControl = self.exteraBadgeControl, exteraBadgeControl.contains(touch.location(in: self.view), from: self.view) {
+                    return false
+                }
+                return true
+            }
+
             @objc private func pressed() {
                 if self.skipNextTapAction {
                     self.skipNextTapAction = false
@@ -475,6 +484,9 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
                 switch recognizer.state {
                 case .began:
                     guard let item = self.item, item.reaction != nil else {
+                        return
+                    }
+                    if let exteraBadgeControl = self.exteraBadgeControl, exteraBadgeControl.contains(recognizer.location(in: self.view), from: self.view) {
                         return
                     }
                     self.skipNextTapAction = true
@@ -670,10 +682,53 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
                         containerSize: CGSize(width: 24.0, height: 24.0)
                     )
                 }
+
+                let exteraBadge = item.peer.ioExteraBadge
+                var exteraBadgeSize: CGSize?
+                if let exteraBadge {
+                    let exteraBadgeControl: IOExteraBadgeControl
+                    if let current = self.exteraBadgeControl {
+                        exteraBadgeControl = current
+                    } else {
+                        exteraBadgeControl = IOExteraBadgeControl()
+                        self.exteraBadgeControl = exteraBadgeControl
+                        self.view.addSubview(exteraBadgeControl)
+                    }
+                    exteraBadgeSize = exteraBadgeControl.update(
+                        context: self.context,
+                        badge: exteraBadge,
+                        placeholderColor: UIColor(white: 0.0, alpha: 0.1),
+                        themeColor: presentationData.theme.list.itemAccentColor,
+                        pointSize: CGSize(width: 32.0, height: 32.0),
+                        containerSize: CGSize(width: 20.0, height: 20.0),
+                        isVisibleForAnimations: true,
+                        useSharedAnimation: true,
+                        isInteractive: true
+                    )
+                    self.accessibilityCustomActions = [
+                        UIAccessibilityCustomAction(name: exteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
+                            guard let exteraBadgeControl = self?.exteraBadgeControl, exteraBadgeControl.isUserInteractionEnabled else {
+                                return false
+                            }
+                            exteraBadgeControl.performAction()
+                            return true
+                        })
+                    ]
+                } else {
+                    if let exteraBadgeControl = self.exteraBadgeControl {
+                        self.exteraBadgeControl = nil
+                        exteraBadgeControl.reset()
+                        exteraBadgeControl.removeFromSuperview()
+                    }
+                    self.accessibilityCustomActions = nil
+                }
                 
                 var additionalTitleInset: CGFloat = 0.0
                 if let credibilityIconSize = credibilityIconSize {
                     additionalTitleInset += 3.0 + credibilityIconSize.width
+                }
+                if let exteraBadgeSize = exteraBadgeSize {
+                    additionalTitleInset += 4.0 + exteraBadgeSize.width
                 }
                 
                 self.avatarNode.frame = CGRect(origin: CGPoint(x: avatarInset, y: floor((size.height - avatarSize) / 2.0)), size: CGSize(width: avatarSize, height: avatarSize))
@@ -748,18 +803,28 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
                 }
                 self.readIconView.isHidden = !self.displayReadTimestamps || text.isEmpty
                 
+                var nextTitleIconX = titleFrame.maxX + 4.0
                 if let credibilityIconView = self.credibilityIconView, let credibilityIconSize = credibilityIconSize {
                     if let credibilityIconComponentView = credibilityIconView.view {
                         if credibilityIconComponentView.superview == nil {
                             self.view.addSubview(credibilityIconComponentView)
                         }
-                        credibilityIconComponentView.frame = CGRect(origin: CGPoint(x: titleFrame.maxX + 4.0, y: floorToScreenPixels(titleFrame.midY - credibilityIconSize.height / 2.0) + 1.0 - UIScreenPixel), size: credibilityIconSize)
+                        let iconFrame = CGRect(origin: CGPoint(x: nextTitleIconX, y: floorToScreenPixels(titleFrame.midY - credibilityIconSize.height / 2.0) + 1.0 - UIScreenPixel), size: credibilityIconSize)
+                        credibilityIconComponentView.frame = iconFrame
+                        nextTitleIconX = iconFrame.maxX + 4.0
                     }
                 } else if let credibilityIconView = self.credibilityIconView {
                     self.credibilityIconView = nil
                     credibilityIconView.view?.removeFromSuperview()
                 }
                 
+                if let exteraBadgeControl = self.exteraBadgeControl, let exteraBadgeSize = exteraBadgeSize {
+                    if exteraBadgeControl.superview == nil {
+                        self.view.addSubview(exteraBadgeControl)
+                    }
+                    exteraBadgeControl.frame = CGRect(origin: CGPoint(x: nextTitleIconX, y: floorToScreenPixels(titleFrame.midY - exteraBadgeSize.height / 2.0) + 1.0 - UIScreenPixel), size: exteraBadgeSize)
+                }
+
                 let reactionSize = CGSize(width: floor(textFontFraction * 22.0), height: floor(textFontFraction * 22.0))
                 self.iconFrame = CGRect(origin: CGPoint(x: size.width - 32.0 - floor((32.0 - reactionSize.width) / 2.0), y: floor((size.height - reactionSize.height) / 2.0)), size: reactionSize)
                 
