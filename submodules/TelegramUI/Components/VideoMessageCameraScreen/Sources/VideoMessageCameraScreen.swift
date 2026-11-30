@@ -1279,6 +1279,13 @@ public class VideoMessageCameraScreen: ViewController {
         fileprivate func preparePositionChangeAnimation() {
             guard self.positionSnapshotView == nil,
                   let snapshot = self.mainPreviewView.snapshotView(afterScreenUpdates: false) else { return }
+            if !UIAccessibility.isReduceTransparencyEnabled {
+                let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+                blur.frame = snapshot.bounds
+                blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                blur.isUserInteractionEnabled = false
+                snapshot.addSubview(blur)
+            }
             self.previewContainerContentView.insertSubview(snapshot, belowSubview: self.progressView)
             self.positionSnapshotView = snapshot
             self.positionChangeStarted = false

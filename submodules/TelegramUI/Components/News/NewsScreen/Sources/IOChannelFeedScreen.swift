@@ -45,8 +45,8 @@ public final class IOChannelFeedScreen: ViewController {
     private var didSeeRefreshLoading = false
     private var visible = false
     private var lastPostCount = 0
-    private var firstPostIdentity: AnyHashable?
-    private var needsInitialTopPosition = true
+    private var lastPostIdentity: AnyHashable?
+    private var needsInitialBottomPosition = true
     private var skeleton: (CGFloat, NewsSkeletonModelRow)?
 
     private var isRussian: Bool { self.presentation.strings.baseLanguageCode == "ru" }
@@ -70,7 +70,7 @@ public final class IOChannelFeedScreen: ViewController {
         self.tabBarItem.selectedImage = UIImage(systemName: "newspaper.fill")
         self.scrollToTop = { [weak self] in
             guard let self, self.isNodeLoaded else { return }
-            self.list.scrollToTop()
+            self.list.scrollToBottom()
         }
         self.statusBar.statusBarStyle = self.presentation.theme.rootController.statusBarStyle.style
         self.navigationItem.titleView = self.feedTitleView
@@ -109,7 +109,7 @@ public final class IOChannelFeedScreen: ViewController {
 
     override public func loadDisplayNode() {
         self.displayNode = ASDisplayNode()
-        self.list.coreList.stacksFromBottom = false
+        self.list.coreList.stacksFromBottom = true
         self.displayNode.view.addSubview(self.list)
         self.displayNode.view.addSubview(self.tabsScrollView)
         self.tabsScrollView.showsHorizontalScrollIndicator = false
@@ -143,7 +143,7 @@ public final class IOChannelFeedScreen: ViewController {
             }
         }
         self.list.onEdgeReached = { [weak self] edge in
-            if case .bottom = edge {
+            if case .top = edge {
                 self?.loadOlderIfNeeded()
             }
         }
@@ -197,14 +197,13 @@ public final class IOChannelFeedScreen: ViewController {
         self.messages = [:]
         self.expandedPosts = []
         self.lastPostCount = 0
-        self.firstPostIdentity = nil
-        self.needsInitialTopPosition = true
+        self.lastPostIdentity = nil
+        self.needsInitialBottomPosition = true
         self.pullArmed = false
         self.unreadCount = 0
         if self.isNodeLoaded {
             self.pullIndicator.alpha = 0
             self.endRefresh()
-            self.list.scrollToTop()
         }
         let readFilterId = categoryId.map { -2 - $0 } ?? -2
         let feed = self.context.engine.feed.addedFeedContext(filterId: 0, source: .configuredChannels(ids: self.selectedIds.get(), readFilterId: readFilterId, allowsHistoryRequests: self.allowsHistoryRequests.get()))
@@ -220,7 +219,7 @@ public final class IOChannelFeedScreen: ViewController {
             self.unreadCount = state.localUnreadCount
             self.updateNavigation()
             guard self.isNodeLoaded else { return }
-            let wasAtTop = self.list.isAtTopEdge
+            let wasAtBottom = self.list.isAtBottomEdge
             if self.refreshVisible {
                 self.didSeeRefreshLoading = self.didSeeRefreshLoading || state.isLoadingNewer
                 if self.didSeeRefreshLoading && !state.isLoadingNewer {
@@ -232,17 +231,17 @@ public final class IOChannelFeedScreen: ViewController {
             guard newsWindowIsResolved(entries: state.entries, loadedIds: messages.ids) else { return }
             self.feedState = state
             self.messages = messages.messages
-            self.updateRows(wasAtTop: wasAtTop)
+            self.updateRows(wasAtBottom: wasAtBottom)
         }))
     }
 
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         self.visible = true
-        self.needsInitialTopPosition = true
+        self.needsInitialBottomPosition = true
         self.updateRows()
         self.allowsHistoryRequests.set(true)
-        if self.list.coreList.reachedLoadedEdges.contains(.bottom) {
+        if self.list.coreList.reachedLoadedEdges.contains(.top) {
             self.loadOlderIfNeeded()
         }
     }
@@ -310,9 +309,9 @@ public final class IOChannelFeedScreen: ViewController {
         }
     }
 
-    private func updateRows(wasAtTop: Bool? = nil) {
+    private func updateRows(wasAtBottom: Bool? = nil) {
         guard let layout = self.layout else { return }
-        let wasAtTop = wasAtTop ?? self.list.isAtTopEdge
+        let wasAtBottom = wasAtBottom ?? self.list.isAtBottomEdge
         let top = self.cleanNavigationHeight
         let tabHeight: CGFloat = self.tabs.arrangedSubviews.isEmpty ? 0 : 46
         let side = layout.safeInsets.left + (self.settings.widePosts ? 0.0 : 16.0)
@@ -343,15 +342,15 @@ public final class IOChannelFeedScreen: ViewController {
         )
         let entries = self.feedState?.entries ?? []
         var seen = Set<AnyHashable>()
-        var items = entries.compactMap { entry -> CoreListComponentItem? in
+        var items = entries.reversed().compactMap { entry -> CoreListComponentItem? in
             let identity = newsPostIdentity(entry)
             guard seen.insert(identity).inserted else { return nil }
             return newsPostItem(entry: entry, messages: self.messages, environment: environment)
         }
         let postCount = items.count
-        let firstPostIdentity = items.first?.identity
-        let hasNewTopPost = firstPostIdentity != self.firstPostIdentity
-        self.firstPostIdentity = firstPostIdentity
+        let lastPostIdentity = items.last?.identity
+        let hasNewBottomPost = lastPostIdentity != self.lastPostIdentity
+        self.lastPostIdentity = lastPostIdentity
         let isLoading = postCount == 0 && (self.feedState?.isLoadingInitial ?? true)
         if !isLoading && items.isEmpty {
             let hint: String
@@ -374,16 +373,19 @@ public final class IOChannelFeedScreen: ViewController {
         }
         self.list.setShowsSkeleton(isLoading, revealCascades: false, theme: self.presentation.theme, rowLayout: skeleton)
         let scrollTo: CoreListScrollTarget?
-        if postCount > 0 && (self.needsInitialTopPosition || (wasAtTop && hasNewTopPost)) {
-            scrollTo = CoreListScrollTarget(index: 0, pointOffset: 0)
-            self.needsInitialTopPosition = false
+        if postCount > 0 && (self.needsInitialBottomPosition || (wasAtBottom && hasNewBottomPost)) {
+            let viewportHeight = layout.size.height - insets.top - insets.bottom
+            scrollTo = CoreListScrollTarget(index: postCount - 1, resolve: { height, _ in
+                return viewportHeight - height
+            })
+            self.needsInitialBottomPosition = false
         } else {
             scrollTo = nil
         }
         self.list.update(size: layout.size, insets: insets, items: items, scrollTo: scrollTo, anchorMode: .preserveVisibleContent, animatesInsertions: false, transition: .immediate)
         if postCount > self.lastPostCount {
             Queue.mainQueue().async { [weak self] in
-                guard let self, self.list.coreList.reachedLoadedEdges.contains(.bottom) else { return }
+                guard let self, self.list.coreList.reachedLoadedEdges.contains(.top) else { return }
                 self.loadOlderIfNeeded()
             }
         }

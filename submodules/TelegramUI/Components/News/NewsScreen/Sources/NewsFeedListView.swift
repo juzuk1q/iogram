@@ -520,6 +520,28 @@ final class NewsFeedListView: UIView {
         return abs(offset + self.refreshHold) < 1.5
     }
 
+    var isAtBottomEdge: Bool {
+        guard !self.items.isEmpty, let range = self.coreList.loadedIndexRange,
+              range.last == self.items.count - 1,
+              let view = self.coreList.loadedItemView(at: range.last) else {
+            return false
+        }
+        return abs(self.coreList.presentedFrame(of: view).maxY - self.viewport.maxY) <= 1.5
+    }
+
+    func scrollToBottom() {
+        guard !self.items.isEmpty else { return }
+        let viewportHeight = self.viewport.height
+        self.withSynchronousRowLoading {
+            self.coreList.applyChanges(scrollTo: CoreListScrollTarget(index: self.items.count - 1, resolve: { height, _ in
+                return viewportHeight - height
+            }), transition: .immediate)
+        }
+        self.onScrollOffsetChanged?(self.scrollOffset(settled: true), .immediate)
+        self.onProgrammaticScroll?()
+        self.updateFreshGlows()
+    }
+
     /// Index 0's presented frame, if it is loaded.
     var firstRowFrame: CGRect? {
         guard let range = self.coreList.loadedIndexRange, range.first == 0, let view = self.coreList.loadedItemView(at: 0) else {

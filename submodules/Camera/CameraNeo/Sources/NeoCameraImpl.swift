@@ -102,6 +102,7 @@ private struct RoundVideoCaptureFormatCandidate {
     let profile: RoundVideoCaptureProfile?
     let width: Int32
     let height: Int32
+    let fieldOfView: Float
     let isNV12: Bool
     let frameRateRanges: [ClosedRange<Double>]
     let supportsMultiCam: Bool
@@ -136,6 +137,9 @@ private func selectRoundVideoCaptureFormat(
             let rhsFps = rhs.frameRateRanges.filter { $0.lowerBound <= targetFps }.map { min(targetFps, $0.upperBound) }.max() ?? 0
             if lhsFps != rhsFps {
                 return lhsFps > rhsFps
+            }
+            if lhs.fieldOfView != rhs.fieldOfView {
+                return lhs.fieldOfView > rhs.fieldOfView
             }
             let lhsDistance = abs(min(lhs.width, lhs.height) - targetShortSide)
             let rhsDistance = abs(min(rhs.width, rhs.height) - targetShortSide)
@@ -258,6 +262,7 @@ func roundVideoCaptureFormat(
             profile: RoundVideoCaptureProfile(width: dimensions.width, height: dimensions.height, position: device.position),
             width: dimensions.width,
             height: dimensions.height,
+            fieldOfView: format.videoFieldOfView,
             isNV12: isRoundVideoNV12Format(format),
             frameRateRanges: format.videoSupportedFrameRateRanges.map { $0.minFrameRate ... $0.maxFrameRate },
             supportsMultiCam: supportsMultiCam,

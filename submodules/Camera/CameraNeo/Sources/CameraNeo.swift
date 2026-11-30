@@ -777,7 +777,12 @@ final class CameraNeo: NSObject, CameraProtocol {
         }.sorted { lhs, rhs in
             // Use the same lens priority as the picker. A faster dual-wide
             // format must not replace a triple camera with a telephoto lens.
-            if position == .front, lhs.fps != rhs.fps { return lhs.fps > rhs.fps }
+            if position == .front {
+                if lhs.fps != rhs.fps { return lhs.fps > rhs.fps }
+                if lhs.format.videoFieldOfView != rhs.format.videoFieldOfView {
+                    return lhs.format.videoFieldOfView > rhs.format.videoFieldOfView
+                }
+            }
             return lhs.index < rhs.index
         }
         for capture in captures {
@@ -1290,14 +1295,11 @@ final class CameraNeo: NSObject, CameraProtocol {
         if device.position == .back, !self.backLensCaptures.isEmpty {
             hwMax = self.backLensCaptures.map { $0.device.maxAvailableVideoZoomFactor * $0.level }.max() ?? hwMax
         }
-        let upscale = device.activeFormat.videoZoomFactorUpscaleThreshold / baseFactor
-        let maxZoomMode = (UserDefaults.standard.object(forKey: "io.roundVideoMaxZoomMode") as? NSNumber)?.intValue ?? 1
-        self.currentMaxZoom = maxZoomMode == 0 ? min(hwMax, max(1.0, upscale)) : hwMax
+        self.currentMaxZoom = min(15.0, hwMax)
         var levels: [CGFloat]
         if device.position == .front {
-            // The recording processor and preview share the same crop on a fixed-zoom front camera.
-            self.currentMaxZoom = max(2.0, self.currentMaxZoom)
-            levels = [1.0, 2.0]
+            self.currentMaxZoom = 1.0
+            levels = [1.0]
         } else if !self.backLensCaptures.isEmpty {
             levels = self.backLensCaptures.map(\.level)
         } else {
@@ -1306,10 +1308,7 @@ final class CameraNeo: NSObject, CameraProtocol {
         if device.position == .back {
             levels = levels.filter {
                 (!self.backLensCaptures.isEmpty || $0 >= device.minAvailableVideoZoomFactor / baseFactor - 0.0001)
-                    && $0 <= hwMax + 0.0001
-            }
-            if let lastOpticalLevel = levels.last {
-                self.currentMaxZoom = max(self.currentMaxZoom, lastOpticalLevel)
+                    && $0 <= self.currentMaxZoom + 0.0001
             }
         }
         if levels.isEmpty { levels = [1.0] }
