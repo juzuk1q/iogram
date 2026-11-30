@@ -61,6 +61,7 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
     weak var confirmationController: PhoneConfirmationController?
     
     private let termsDisposable = MetaDisposable()
+    private let wsDiagnosticsDisposable = MetaDisposable()
     
     private let hapticFeedback = HapticFeedback()
     
@@ -105,6 +106,64 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
     
     deinit {
         self.termsDisposable.dispose()
+        self.wsDiagnosticsDisposable.dispose()
+    }
+
+    private func updateWsDiagnosticsButton() {
+        var items: [UIBarButtonItem] = []
+        if !self.otherAccountPhoneNumbers.1.isEmpty {
+            items.append(UIBarButtonItem(title: "___close", style: .plain, target: self, action: #selector(self.cancelPressed)))
+        }
+        if IOCoreConfig.current.wsProxyMode > 0 {
+            items.append(UIBarButtonItem(title: "WS", style: .plain, target: self, action: #selector(self.showWsDiagnostics)))
+        }
+        self.navigationItem.leftBarButtonItems = items
+    }
+
+    @objc private func showWsDiagnostics() {
+        let isRussian = self.presentationData.strings.baseLanguageCode == "ru"
+        let status = IOWsProxyDiagnostics.loginStatus
+        let dc = status?.datacenterId ?? Int(self.network.datacenterId)
+        let route = status?.route ?? (isRussian ? "ещё нет данных" : "not available yet")
+        let detail = status?.detail ?? "waiting"
+        let text = isRussian ? "DC\(dc)\nПоследняя попытка: \(route)\nСостояние: \(detail)" : "DC\(dc)\nLast attempt: \(route)\nStatus: \(detail)"
+        let actions = [
+            TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_Cancel, action: {}),
+            TextAlertAction(type: .defaultAction, title: isRussian ? "Проверить маршруты" : "Check routes", action: { [weak self] in
+                self?.checkWsRoutes(datacenterId: dc)
+            })
+        ]
+        self.present(textAlertController(sharedContext: self.sharedContext, title: "WS", text: text, actions: actions), in: .window(.root))
+    }
+
+    private func checkWsRoutes(datacenterId: Int) {
+        let isRussian = self.presentationData.strings.baseLanguageCode == "ru"
+        self.wsDiagnosticsDisposable.set(IOWsProxyDiagnostics.runDiagnostics(datacenterId: datacenterId, isMedia: false) { [weak self] results, finished in
+            guard finished, let self, self.view.window != nil else { return }
+            let successful = results.filter { result in
+                if case .ok = result.status { return true }
+                return false
+            }
+            let unsuccessful = results.filter { result in
+                if case .ok = result.status { return false }
+                return true
+            }
+            let ordered = successful + unsuccessful
+            let lines = ordered.prefix(12).map { result -> String in
+                let status: String
+                switch result.status {
+                case .ok: status = "OK"
+                case .timeout: status = "timeout"
+                case let .httpError(code): status = "HTTP \(code)"
+                case let .tlsError(code, _): status = "TLS \(code)"
+                case let .networkError(detail): status = detail
+                }
+                return "\(result.label): \(status) (\(result.elapsedMs) ms)"
+            }
+            let total = isRussian ? "Проверено: \(results.count)" : "Checked: \(results.count)"
+            let text = lines.isEmpty ? (isRussian ? "Маршруты недоступны" : "No routes available") : total + "\n" + lines.joined(separator: "\n")
+            self.present(textAlertController(sharedContext: self.sharedContext, title: "DC\(datacenterId)", text: text, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+        })
     }
     
     @objc private func cancelPressed() {
@@ -326,6 +385,7 @@ public final class AuthorizationSequencePhoneEntryController: ViewController, MF
     private var animatingIn = false
     override public func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        self.updateWsDiagnosticsButton()
         
         if self.shouldAnimateIn {
             self.animatingIn = true

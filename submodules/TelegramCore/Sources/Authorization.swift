@@ -142,6 +142,7 @@ func sendFirebaseAuthorizationCode(network: Network, phoneNumber: String, apiId:
 }
 
 public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, phoneNumber: String, apiId: Int32, apiHash: String, pushNotificationConfiguration: AuthorizationCodePushNotificationConfiguration?, firebaseSecretStream: Signal<[String: String], NoError>, syncContacts: Bool, disableAuthTokens: Bool = false, forcedPasswordSetupNotice: @escaping (Int32) -> (NoticeEntryKey, CodableEntry)?) -> Signal<SendAuthorizationCodeResult, AuthorizationCodeRequestError> {
+    IOWsProxyDiagnostics.setLoginDatacenter(Int(account.network.datacenterId))
     var cloudValue: [Data] = []
     if let list = NSUbiquitousKeyValueStore.default.object(forKey: "T_SLTokens") as? [String] {
         cloudValue = list.compactMap { string -> Data? in
@@ -151,7 +152,7 @@ public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccount
             return Data(base64Encoded: stringData)
         }
     }
-    return accountManager.transaction { transaction -> [Data] in
+    let request = accountManager.transaction { transaction -> [Data] in
         return transaction.getStoredLoginTokens()
     }
     |> castError(AuthorizationCodeRequestError.self)
@@ -201,6 +202,7 @@ public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccount
                 case Regex("(PHONE_|USER_|NETWORK_)MIGRATE_(\\d+)"):
                     let range = error.errorDescription.range(of: "MIGRATE_")!
                     let updatedMasterDatacenterId = Int32(error.errorDescription[range.upperBound ..< error.errorDescription.endIndex])!
+                    IOWsProxyDiagnostics.setLoginDatacenter(Int(updatedMasterDatacenterId))
                     let updatedAccount = account.changedMasterDatacenterId(accountManager: accountManager, masterDatacenterId: updatedMasterDatacenterId)
                     return updatedAccount
                     |> mapToSignalPromotingError { updatedAccount -> Signal<(SendCodeResult, UnauthorizedAccount), MTRpcError> in
@@ -400,6 +402,7 @@ public func sendAuthorizationCode(accountManager: AccountManager<TelegramAccount
             |> switchToLatest
         }
     }
+    return request |> timeout(60.0, queue: Queue.concurrentDefaultQueue(), alternate: .fail(.timeout))
 }
 
 enum ResendAuthorizationCodeReason: String {

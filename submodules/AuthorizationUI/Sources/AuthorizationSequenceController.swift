@@ -298,8 +298,17 @@ public final class AuthorizationSequenceController: NavigationController, ASAuth
                                             AuthorizationSequenceController.presentEmailComposeController(sharedContext: strongSelf.sharedContext, address: "recover@telegram.org", subject: strongSelf.presentationData.strings.Login_PhoneGenericEmailSubject(formattedNumber).string, body: strongSelf.presentationData.strings.Login_PhoneGenericEmailBody(formattedNumber, errorString, appVersion, systemVersion, locale, mnc).string, from: controller, presentationData: strongSelf.presentationData)
                                         }))
                                     case .timeout:
-                                        text = strongSelf.presentationData.strings.Login_NetworkError
-                                        actions.append(TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Common_OK, action: {}))
+                                        let isRussian = strongSelf.presentationData.strings.baseLanguageCode == "ru"
+                                        if IOCoreConfig.current.wsProxyMode > 0, let status = IOWsProxyDiagnostics.loginStatus {
+                                            let route = status.route ?? (isRussian ? "нет данных" : "unavailable")
+                                            text = isRussian ? "Истекло время запроса кода. DC\(status.datacenterId), последняя попытка: \(route) (\(status.detail))." : "The code request timed out. DC\(status.datacenterId), last attempt: \(route) (\(status.detail))."
+                                        } else {
+                                            text = strongSelf.presentationData.strings.Login_NetworkError
+                                        }
+                                        actions.append(TextAlertAction(type: .defaultAction, title: isRussian ? "Повторить" : "Retry", action: { [weak controller] in
+                                            controller?.loginWithNumber?(number, syncContacts)
+                                        }))
+                                        actions.append(TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_Cancel, action: {}))
                                         actions.append(TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.ChatSettings_ConnectionType_UseProxy, action: { [weak controller] in
                                             guard let strongSelf = self, let controller = controller else {
                                                 return
