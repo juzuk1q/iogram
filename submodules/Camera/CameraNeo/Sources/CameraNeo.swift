@@ -80,6 +80,7 @@ final class CameraNeo: NSObject, CameraProtocol {
     private var zoomLevels: [Float] = [1.0, 2.0]
     private var currentZoom: CGFloat = 1.0
     private var zoomByPosition: [Camera.Position: CGFloat] = [:]
+    private var frontNormalZoomFactor: CGFloat = 1.0
     private var currentMaxZoom: CGFloat = 2.0
     private let flashModePromise = ValuePromise<Camera.FlashMode>(.off)
     private let hasTorchPromise = ValuePromise<Bool>(false)
@@ -347,6 +348,9 @@ final class CameraNeo: NSObject, CameraProtocol {
     }
 
     private func zoomBaseFactor(for device: AVCaptureDevice) -> CGFloat {
+        if device.position == .front {
+            return self.frontNormalZoomFactor
+        }
         if let capture = self.backLensCaptures.first(where: { $0.device === device }) {
             return 1.0 / capture.level
         }
@@ -1171,7 +1175,8 @@ final class CameraNeo: NSObject, CameraProtocol {
         if let device = self.activeDevice, let input = self.singleVideoInput {
             self.configureFrameRate(roundVideoCaptureFrameRate, device: device, input: input, updateInputOverride: false)
             self.updateZoomLimits(for: device)
-            self.applyZoomScale(self.zoomByPosition[committedPosition] ?? 1.0)
+            let zoom = configured && committedPosition == .front ? 1.0 : (self.zoomByPosition[committedPosition] ?? 1.0)
+            self.applyZoomScale(zoom)
         }
         let committedInputIdentity = self.singleVideoInput.map { ObjectIdentifier($0) }
         self.mediaQueue.async { [weak self] in
@@ -1290,6 +1295,9 @@ final class CameraNeo: NSObject, CameraProtocol {
     }
 
     private func updateZoomLimits(for device: AVCaptureDevice) {
+        if device.position == .front {
+            self.frontNormalZoomFactor = self.normalFrontZoomFactor(for: device)
+        }
         let baseFactor = self.zoomBaseFactor(for: device)
         var hwMax = device.maxAvailableVideoZoomFactor / baseFactor
         if device.position == .back, !self.backLensCaptures.isEmpty {
@@ -1298,8 +1306,9 @@ final class CameraNeo: NSObject, CameraProtocol {
         self.currentMaxZoom = min(15.0, hwMax)
         var levels: [CGFloat]
         if device.position == .front {
-            self.currentMaxZoom = 1.0
-            levels = [1.0]
+            self.currentMaxZoom = min(3.0, hwMax)
+            let minimum = device.minAvailableVideoZoomFactor / baseFactor
+            levels = [minimum, 1.0, 2.0].filter { $0 >= minimum - 0.0001 && $0 <= self.currentMaxZoom + 0.0001 }
         } else if !self.backLensCaptures.isEmpty {
             levels = self.backLensCaptures.map(\.level)
         } else {
@@ -1320,6 +1329,31 @@ final class CameraNeo: NSObject, CameraProtocol {
             }
         }
         self.log?("updateZoomLimits: device=\(device.deviceType.rawValue) levels=\(self.zoomLevels) maxZoom=\(self.currentMaxZoom) base=\(baseFactor)")
+    }
+
+    private func normalFrontZoomFactor(for device: AVCaptureDevice) -> CGFloat {
+        let wideField = CGFloat(device.activeFormat.videoFieldOfView)
+        let targetFps = roundVideoCaptureFrameRate
+        let normalFormat = device.formats.filter { format in
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return isRoundVideoNV12Format(format)
+                && min(dimensions.width, dimensions.height) >= 480
+                && format.videoFieldOfView > 0.0
+                && format.videoFieldOfView <= device.activeFormat.videoFieldOfView
+                && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= targetFps && $0.maxFrameRate >= targetFps - 0.5 }
+        }.min { lhs, rhs in
+            let left = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
+            let right = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
+            let leftDistance = abs(min(left.width, left.height) - 1080)
+            let rightDistance = abs(min(right.width, right.height) - 1080)
+            if leftDistance != rightDistance { return leftDistance < rightDistance }
+            return lhs.videoFieldOfView < rhs.videoFieldOfView
+        }
+        guard wideField > 0.0, wideField < 180.0, let normalFormat else { return 1.0 }
+        let normalField = CGFloat(normalFormat.videoFieldOfView)
+        let factor = tan(wideField * .pi / 360.0) / tan(normalField * .pi / 360.0)
+        guard factor.isFinite else { return 1.0 }
+        return self.clampedZoom(max(1.0, factor), device: device)
     }
 
     @discardableResult

@@ -2713,7 +2713,13 @@ extension ChatControllerImpl {
             }, openSettings: {
                 self?.context.sharedContext.applicationBindings.openSettings()
             }, { granted in
-                guard let strongSelf = self, granted else {
+                guard let strongSelf = self else {
+                    return
+                }
+                guard granted else {
+                    if strongSelf.beginMediaRecordingRequestId == requestId {
+                        strongSelf.lockMediaRecordingRequestId = nil
+                    }
                     return
                 }
                 if isVideo {
@@ -2724,6 +2730,8 @@ extension ChatControllerImpl {
                     }, { granted in
                         if granted {
                             begin()
+                        } else if strongSelf.beginMediaRecordingRequestId == requestId {
+                            strongSelf.lockMediaRecordingRequestId = nil
                         }
                     })
                 } else {

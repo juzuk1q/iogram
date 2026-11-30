@@ -970,9 +970,6 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         }
         self.mediaActionButtons.micButton.endRecording = { [weak self] sendMedia in
             if let strongSelf = self, let interfaceState = strongSelf.presentationInterfaceState, let interfaceInteraction = strongSelf.interfaceInteraction {
-                if case let .video(_, isLocked)? = interfaceState.inputTextPanelState.mediaRecordingState, isLocked {
-                    return
-                }
                 if let _ = interfaceState.inputTextPanelState.mediaRecordingState {
                     if sendMedia {
                         interfaceInteraction.finishMediaRecording(.send(viewOnce: strongSelf.viewOnce))
@@ -1003,9 +1000,6 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         }
         self.mediaActionButtons.micButton.stopRecording = { [weak self] in
             if let strongSelf = self, let interfaceInteraction = strongSelf.interfaceInteraction {
-                if case let .video(_, isLocked)? = strongSelf.presentationInterfaceState?.inputTextPanelState.mediaRecordingState, isLocked {
-                    return
-                }
                 interfaceInteraction.stopMediaRecording()
                 
                 strongSelf.tooltipController?.dismiss()
@@ -3014,7 +3008,13 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                 audioRecordingCancelIndicator.layer.animatePosition(from: CGPoint(x: width + audioRecordingCancelIndicator.bounds.size.width, y: position.y), to: position, duration: 0.4, timingFunction: kCAMediaTimingFunctionSpring)
             }
             
-            audioRecordingCancelIndicator.updateIsDisplayingCancel(isLocked, animated: !animateCancelSlideIn)
+            let showCancelButton: Bool
+            if case .video = mediaRecordingState {
+                showCancelButton = true
+            } else {
+                showCancelButton = isLocked
+            }
+            audioRecordingCancelIndicator.updateIsDisplayingCancel(showCancelButton, animated: !animateCancelSlideIn)
             
             if isLocked || self.mediaActionButtons.micButton.cancelTranslation > cancelTransformThreshold {
                 var deltaOffset: CGFloat = 0.0

@@ -151,6 +151,7 @@ extension ChatControllerImpl {
     func requestVideoRecorder() {
         if self.videoRecorderValue == nil && self.videoCameraPickerController == nil {
             if let currentInputPanelFrame = self.chatDisplayNode.currentInputPanelFrame() {
+                let requestId = self.beginMediaRecordingRequestId
                 if self.recorderFeedback == nil {
                     self.recorderFeedback = HapticFeedback()
                     self.recorderFeedback?.prepareImpact(.light)
@@ -180,7 +181,6 @@ extension ChatControllerImpl {
                     guard let self else {
                         return
                     }
-                    self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
                     let controller = VideoMessageCameraScreen(
                         context: self.context,
                         updatedPresentationData: self.updatedPresentationData,
@@ -273,6 +273,9 @@ extension ChatControllerImpl {
                         self.videoCameraPickerController = nil
                         if let (position, zoom) = selection {
                             self.lastRoundVideoCameraPosition = position
+                            if self.beginMediaRecordingRequestId != requestId {
+                                self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
+                            }
                             presentRecorder(position, zoom)
                         } else {
                             self.beginMediaRecordingRequestId += 1
