@@ -149,9 +149,12 @@ extension ChatControllerImpl {
     }
     
     func requestVideoRecorder() {
+        if let picker = self.videoCameraPickerController as? RoundVideoCameraPickerController {
+            picker.cancel()
+            return
+        }
         if self.videoRecorderValue == nil && self.videoCameraPickerController == nil {
             if let currentInputPanelFrame = self.chatDisplayNode.currentInputPanelFrame() {
-                let requestId = self.beginMediaRecordingRequestId
                 if self.recorderFeedback == nil {
                     self.recorderFeedback = HapticFeedback()
                     self.recorderFeedback?.prepareImpact(.light)
@@ -264,19 +267,16 @@ extension ChatControllerImpl {
                         isDark: presentationData.theme.overallDarkAppearance,
                         isRussian: isRu,
                         position: self.lastRoundVideoCameraPosition,
-                        rearLevels: VideoMessageCameraScreen.rearCameraZoomLevels,
                         initialAnchor: initialAnchor,
                         source: { [weak self] in self?.chatDisplayNode.roundVideoPickerAnchor() }
                     )
                     picker.completion = { [weak self] selection in
                         guard let self else { return }
                         self.videoCameraPickerController = nil
-                        if let (position, zoom) = selection {
+                        if let position = selection {
                             self.lastRoundVideoCameraPosition = position
-                            if self.beginMediaRecordingRequestId != requestId {
-                                self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
-                            }
-                            presentRecorder(position, zoom)
+                            self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
+                            presentRecorder(position, 1.0)
                         } else {
                             self.beginMediaRecordingRequestId += 1
                             self.lockMediaRecordingRequestId = nil

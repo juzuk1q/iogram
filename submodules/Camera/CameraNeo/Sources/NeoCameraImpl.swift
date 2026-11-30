@@ -32,6 +32,27 @@ func roundVideoNeutralZoomFactor(for device: AVCaptureDevice) -> CGFloat {
     return 1.0
 }
 
+// Map the two actual virtual-device switch points to 1x and 3x without a jump.
+func roundVideoRearZoomFactor(_ value: CGFloat, device: AVCaptureDevice, toHardware: Bool) -> CGFloat {
+    let stops = device.virtualDeviceSwitchOverVideoZoomFactors
+    guard device.deviceType == .builtInTripleCamera, stops.count >= 2 else {
+        let base = roundVideoNeutralZoomFactor(for: device)
+        return toHardware ? value * base : value / base
+    }
+    let wide = CGFloat(stops[0].doubleValue)
+    let tele = CGFloat(stops[1].doubleValue)
+    guard wide > 0.0, tele > wide else { return value }
+    if toHardware {
+        if value <= 1.0 { return value * wide }
+        if value < 3.0 { return wide + (value - 1.0) * (tele - wide) / 2.0 }
+        return value * tele / 3.0
+    } else {
+        if value <= wide { return value / wide }
+        if value < tele { return 1.0 + (value - wide) * 2.0 / (tele - wide) }
+        return value * 3.0 / tele
+    }
+}
+
 func roundVideoPhysicalLensLevel(for format: AVCaptureDevice.Format, wideFormat: AVCaptureDevice.Format) -> CGFloat {
     let wideField = CGFloat(wideFormat.videoFieldOfView) * .pi / 360.0
     let lensField = CGFloat(format.videoFieldOfView) * .pi / 360.0
@@ -42,10 +63,9 @@ func roundVideoPhysicalLensLevel(for format: AVCaptureDevice.Format, wideFormat:
 }
 
 func roundVideoRearLensLevels(device: AVCaptureDevice, availableDevices: [AVCaptureDevice]) -> [CGFloat] {
-    let neutral = roundVideoNeutralZoomFactor(for: device)
     if !device.constituentDevices.isEmpty {
         return ([1.0] + device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) })
-            .map { $0 / neutral }
+            .map { roundVideoRearZoomFactor($0, device: device, toHardware: false) }
             .sorted()
     }
     guard let wide = availableDevices.first(where: { $0.deviceType == .builtInWideAngleCamera }) else {

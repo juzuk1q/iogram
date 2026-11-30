@@ -321,7 +321,9 @@ final class CameraNeo: NSObject, CameraProtocol {
             return
         }
         let baseFactor = self.zoomBaseFactor(for: device)
-        var requested = scale * baseFactor
+        var requested = position == .back && self.backLensCaptures.isEmpty
+            ? roundVideoRearZoomFactor(scale, device: device, toHardware: true)
+            : scale * baseFactor
         if let stop = device.virtualDeviceSwitchOverVideoZoomFactors.first(where: {
             abs(CGFloat($0.doubleValue) - requested) < 0.0001
         }) {
@@ -360,7 +362,10 @@ final class CameraNeo: NSObject, CameraProtocol {
     private func publishZoom(device: AVCaptureDevice) {
         guard self.activeDevice === device else { return }
         let digitalZoom = device.position == .front ? self.frontDigitalZoom.with { $0 } : self.backDigitalZoom.with { $0 }
-        self.currentZoom = device.videoZoomFactor * CGFloat(digitalZoom) / self.zoomBaseFactor(for: device)
+        let hardwareZoom = device.videoZoomFactor * CGFloat(digitalZoom)
+        self.currentZoom = device.position == .back && self.backLensCaptures.isEmpty
+            ? roundVideoRearZoomFactor(hardwareZoom, device: device, toHardware: false)
+            : hardwareZoom / self.zoomBaseFactor(for: device)
         self.zoomByPosition[self.positionValue.with { $0 }] = self.currentZoom
         self.zoomStatePromise.set(CameraZoomState(levels: self.zoomLevels, maxZoom: self.currentMaxZoom, currentZoom: self.currentZoom))
     }
@@ -1299,7 +1304,9 @@ final class CameraNeo: NSObject, CameraProtocol {
             self.frontNormalZoomFactor = self.normalFrontZoomFactor(for: device)
         }
         let baseFactor = self.zoomBaseFactor(for: device)
-        var hwMax = device.maxAvailableVideoZoomFactor / baseFactor
+        var hwMax = device.position == .back && self.backLensCaptures.isEmpty
+            ? roundVideoRearZoomFactor(device.maxAvailableVideoZoomFactor, device: device, toHardware: false)
+            : device.maxAvailableVideoZoomFactor / baseFactor
         if device.position == .back, !self.backLensCaptures.isEmpty {
             hwMax = self.backLensCaptures.map { $0.device.maxAvailableVideoZoomFactor * $0.level }.max() ?? hwMax
         }
@@ -1316,7 +1323,7 @@ final class CameraNeo: NSObject, CameraProtocol {
         }
         if device.position == .back {
             levels = levels.filter {
-                (!self.backLensCaptures.isEmpty || $0 >= device.minAvailableVideoZoomFactor / baseFactor - 0.0001)
+                (!self.backLensCaptures.isEmpty || $0 >= roundVideoRearZoomFactor(device.minAvailableVideoZoomFactor, device: device, toHardware: false) - 0.0001)
                     && $0 <= self.currentMaxZoom + 0.0001
             }
         }

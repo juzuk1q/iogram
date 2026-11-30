@@ -263,6 +263,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
         private let getController: () -> VideoMessageCameraScreen?
         
         private var resultDisposable = MetaDisposable()
+        private var recordingGeneration = 0
                 
         var cameraState: CameraState?
         
@@ -442,6 +443,8 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
                 return
             }
             controller.lastActionTimestamp = currentTimestamp
+            self.recordingGeneration += 1
+            let generation = self.recordingGeneration
         
             let initialDuration = controller.node.previewState?.composition.duration.seconds ?? 0.0
             let isFirstRecording = initialDuration.isZero
@@ -454,7 +457,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
             
             controller.node.withReadyCamera(isFirstTime: !controller.node.cameraIsActive) { [weak self] in
                 Queue.mainQueue().after(0.15) {
-                    guard let self else {
+                    guard let self, self.recordingGeneration == generation, self.getController() != nil else {
                         return
                     }
                     self.resultDisposable.set((camera.startRecording()
@@ -526,6 +529,8 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
         }
         
         func cancelVideoRecording() {
+            self.recordingGeneration += 1
+            self.resultDisposable.set(nil)
             if let initialBrightness = self.initialBrightness {
                 self.initialBrightness = nil
                 self.brightnessArguments = (CACurrentMediaTime(), 0.2, mainWindowScreen.brightness, initialBrightness)
