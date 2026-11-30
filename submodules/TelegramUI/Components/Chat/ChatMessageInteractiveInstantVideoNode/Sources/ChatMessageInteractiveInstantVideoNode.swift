@@ -579,7 +579,9 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
             let dateText = stringForMessageTimestampStatus(context: item.context, message: EngineMessage(item.message), dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: dateFormat, associatedData: item.associatedData, ignoreAuthor: item.presentationData.isPreview)
             
             let maxDateAndStatusWidth: CGFloat
-            if case .bubble = statusDisplayType {
+            if item.associatedData.separatesRoundVideoStatus {
+                maxDateAndStatusWidth = max(1.0, width - 8.0)
+            } else if case .bubble = statusDisplayType {
                 maxDateAndStatusWidth = width
             } else {
                 if item.presentationData.isPreview {
@@ -630,7 +632,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
             
             var contentSize = displayVideoFrame.size
             var dateAndStatusOverflow = false
-            if case .bubble = statusDisplayType, displayVideoFrame.maxX + dateAndStatusSize.width > width {
+            if item.associatedData.separatesRoundVideoStatus {
+                contentSize.height += dateAndStatusSize.height + 4.0
+                contentSize.width = max(contentSize.width, dateAndStatusSize.width)
+                dateAndStatusOverflow = true
+            } else if case .bubble = statusDisplayType, displayVideoFrame.maxX + dateAndStatusSize.width > width {
                 contentSize.height += dateAndStatusSize.height + 2.0
                 contentSize.width = max(contentSize.width, dateAndStatusSize.width)
                 dateAndStatusOverflow = true
@@ -969,6 +975,9 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                     
                     dateAndStatusApply(animation)
                     switch layoutData {
+                    case _ where item.associatedData.separatesRoundVideoStatus:
+                        let frame = CGRect(x: max(0, displayVideoFrame.maxX - dateAndStatusSize.width), y: displayVideoFrame.maxY + 4.0, width: dateAndStatusSize.width, height: dateAndStatusSize.height)
+                        animation.animator.updateFrame(layer: strongSelf.dateAndStatusNode.layer, frame: frame, completion: nil)
                     case let .unconstrained(width):
                         var dateAndStatusOrigin: CGPoint
                         if dateAndStatusOverflow {

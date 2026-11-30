@@ -256,7 +256,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         
         var controllers: [ViewController] = []
         
-        self.customTabController = showChannelFeedTab ? IOChannelFeedScreen(context: self.context) : self.makeCustomTabController()
+        self.customTabController = showChannelFeedTab ? self.context.sharedContext.makeIOChannelFeedController(context: self.context) : self.makeCustomTabController()
         if let customTab = self.customTabController {
             controllers.append(customTab)
         }
@@ -301,7 +301,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         |> distinctUntilChanged
         |> deliverOnMainQueue).start(next: { [weak self] show in
             guard let self, show != (self.customTabController is IOChannelFeedScreen) else { return }
-            self.customTabController = show ? IOChannelFeedScreen(context: self.context) : self.makeCustomTabController()
+            self.customTabController = show ? self.context.sharedContext.makeIOChannelFeedController(context: self.context) : self.makeCustomTabController()
             self.updateRootControllers(showCallsTab: self.showsCalls, showNewsTab: self.showsNews)
         })
     }

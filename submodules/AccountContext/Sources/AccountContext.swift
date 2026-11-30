@@ -1471,13 +1471,31 @@ public final class ChatMessageFeedItemActions {
     public let openInstantPage: (EngineMessage) -> Void
     /// A tap on a reply header: the message it replies to.
     public let navigateToMessage: (EngineMessage.Id) -> Void
+    public let chatStyle: ChatStyle?
 
-    public init(openUrl: @escaping (String) -> Void, openMessage: @escaping (EngineMessage) -> Bool, openPeer: @escaping (EnginePeer) -> Void, openInstantPage: @escaping (EngineMessage) -> Void, navigateToMessage: @escaping (EngineMessage.Id) -> Void) {
+    public struct ChatStyle {
+        public let backgroundNode: ASDisplayNode
+        public let availableReactions: AvailableReactions?
+        public let tapPost: () -> Void
+        public let openReplies: (EngineMessage.Id) -> Void
+        public let openMenu: (EngineMessage) -> Void
+
+        public init(backgroundNode: ASDisplayNode, availableReactions: AvailableReactions?, tapPost: @escaping () -> Void, openReplies: @escaping (EngineMessage.Id) -> Void, openMenu: @escaping (EngineMessage) -> Void) {
+            self.backgroundNode = backgroundNode
+            self.availableReactions = availableReactions
+            self.tapPost = tapPost
+            self.openReplies = openReplies
+            self.openMenu = openMenu
+        }
+    }
+
+    public init(openUrl: @escaping (String) -> Void, openMessage: @escaping (EngineMessage) -> Bool, openPeer: @escaping (EnginePeer) -> Void, openInstantPage: @escaping (EngineMessage) -> Void, navigateToMessage: @escaping (EngineMessage.Id) -> Void, chatStyle: ChatStyle? = nil) {
         self.openUrl = openUrl
         self.openMessage = openMessage
         self.openPeer = openPeer
         self.openInstantPage = openInstantPage
         self.navigateToMessage = navigateToMessage
+        self.chatStyle = chatStyle
     }
 }
 

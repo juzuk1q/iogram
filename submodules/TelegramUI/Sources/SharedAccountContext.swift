@@ -54,6 +54,7 @@ import LegacyMessageInputPanel
 import StatisticsUI
 import ChatHistoryEntry
 import ChatMessageItem
+import ChatMessageItemCommon
 import ChatMessageItemImpl
 import ChatRecentActionsController
 import PeerInfoScreen
@@ -2156,7 +2157,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     }
     
     public func makeIOChannelFeedController(context: AccountContext) -> ViewController? {
-        return IOChannelFeedScreen(context: context)
+        return IOChannelFeedScreen(context: context, openReplies: { id, navigation, present in
+            return ChatControllerImpl.openMessageReplies(context: context, navigationController: navigation, present: present, messageId: id, isChannelPost: true, atMessage: nil, displayModalProgress: true)
+        })
     }
 
     public func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved) {
@@ -2619,16 +2622,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     }
 
     public func makeChatMessageFeedItem(context: AccountContext, messages: [EngineMessage], presentationData: PresentationData, accountPeer: EnginePeer?, actions: ChatMessageFeedItemActions) -> ListViewItem {
-        // Not a preview: a preview hides a link preview's action button (Instant View), and the feed shows it.
-        // No tails: the text and link preview content nodes draw no status line (views, time) then, and the row
-        // shows both in its channel line instead; the bubble's shape does not matter, it draws no background.
+        // News draws its own metadata. Channel Feed uses the original message and its status line.
         let corners = presentationData.chatBubbleCorners
-        let feedCorners = PresentationChatBubbleCorners(mainRadius: corners.mainRadius, auxiliaryRadius: corners.auxiliaryRadius, mergeBubbleCorners: corners.mergeBubbleCorners, hasTails: false, serifMessageText: corners.serifMessageText)
-        return self.makeStandaloneChatMessageItem(context: context, messages: messages, theme: presentationData.theme, strings: presentationData.strings, wallpaper: presentationData.chatWallpaper, fontSize: presentationData.chatFontSize, chatBubbleCorners: feedCorners, dateTimeFormat: presentationData.dateTimeFormat, nameOrder: presentationData.nameDisplayOrder, forcedResourceStatus: nil, tapMessage: nil, clickThroughMessage: nil, backgroundNode: nil, availableReactions: nil, accountPeer: accountPeer, isCentered: false, isPreview: false, isStandalone: true, rank: nil, rankRole: nil, isGiftMessageComposerPreview: false, activateGiftMessageInput: nil, feedActions: actions)
+        let chatStyle = actions.chatStyle
+        let feedCorners = PresentationChatBubbleCorners(mainRadius: corners.mainRadius, auxiliaryRadius: corners.auxiliaryRadius, mergeBubbleCorners: corners.mergeBubbleCorners, hasTails: chatStyle != nil, serifMessageText: corners.serifMessageText)
+        return self.makeStandaloneChatMessageItem(context: context, messages: messages, theme: presentationData.theme, strings: presentationData.strings, wallpaper: presentationData.chatWallpaper, fontSize: presentationData.chatFontSize, chatBubbleCorners: feedCorners, dateTimeFormat: presentationData.dateTimeFormat, nameOrder: presentationData.nameDisplayOrder, forcedResourceStatus: nil, tapMessage: nil, clickThroughMessage: { _, _ in chatStyle?.tapPost() }, backgroundNode: chatStyle?.backgroundNode, availableReactions: chatStyle?.availableReactions, accountPeer: accountPeer, isCentered: false, isPreview: false, isStandalone: true, rank: nil, rankRole: nil, isGiftMessageComposerPreview: false, activateGiftMessageInput: nil, feedActions: actions)
     }
 
-    /// The item behind both the preview and the feed bubble; `feedActions` is set for the feed, which draws no
-    /// bubble background or author line and routes its taps to the host.
+    /// The item behind the preview, the News bubble, and the full Channel Feed post.
     private func makeStandaloneChatMessageItem(context: AccountContext, messages: [EngineMessage], theme: PresentationTheme, strings: PresentationStrings, wallpaper: TelegramWallpaper, fontSize: PresentationFontSize, chatBubbleCorners: PresentationChatBubbleCorners, dateTimeFormat: PresentationDateTimeFormat, nameOrder: PresentationPersonNameOrder, forcedResourceStatus: FileMediaResourceStatus?, tapMessage: ((EngineMessage) -> Void)?, clickThroughMessage: ((UIView?, CGPoint?) -> Void)?, backgroundNode: ASDisplayNode?, availableReactions: AvailableReactions?, accountPeer: EnginePeer?, isCentered: Bool, isPreview: Bool, isStandalone: Bool, rank: String?, rankRole: ChatRankInfoScreenRole?, isGiftMessageComposerPreview: Bool, activateGiftMessageInput: (() -> Void)?, feedActions: ChatMessageFeedItemActions?) -> ListViewItem {
         let messages = messages.map { $0._asMessage() }
         let controllerInteraction: ChatControllerInteraction
@@ -2648,10 +2649,30 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 feedActions?.openPeer(peer)
             },
             openPeerMention: { _, _ in },
-            openMessageContextMenu: { _, _, _, _, _, _ in },
+            openMessageContextMenu: { message, _, _, _, _, _ in
+                feedActions?.chatStyle?.openMenu(EngineMessage(message))
+            },
             openMessageReactionContextMenu: { _, _, _, _ in
             },
-            updateMessageReaction: { _, _, _, _ in },
+            updateMessageReaction: { message, interaction, _, _ in
+                guard feedActions?.chatStyle != nil, case let .reaction(reaction) = interaction,
+                      reaction != .stars, canAddMessageReactions(message: EngineMessage(message)) else { return }
+                let current = mergedMessageReactions(attributes: message.attributes, isTags: false)?.reactions ?? []
+                var selected = current.filter { $0.isSelected && $0.value != .stars }.map(\.value)
+                if let index = selected.firstIndex(of: reaction) {
+                    selected.remove(at: index)
+                } else {
+                    selected.append(reaction)
+                }
+                let mapped = selected.compactMap { value -> UpdateMessageReaction? in
+                    switch value {
+                    case let .builtin(text): return .builtin(text)
+                    case let .custom(id): return .custom(fileId: id, file: nil)
+                    case .stars: return nil
+                    }
+                }
+                context.engine.messages.setMessageReactions(ids: [message.id], reactions: mapped)
+            },
             activateMessagePinch: { _ in
             },
             openMessageContextActions: { _, _, _, _ in },
@@ -2662,9 +2683,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             },
             navigateToThreadMessage: { _, _, _ in
             },
-            // The feed passes no `tapMessage` and gets none: with a closure in place the bubble answers a tap on its
-            // plain text with an empty action of its own (and reply headers stop navigating), and the host's tap
-            // never fires.
+            // Feed uses clickThroughMessage after links, media and reply headers have handled their own taps.
             tapMessage: isGiftMessageComposerPreview || feedActions != nil ? nil : { message in
                 tapMessage?(EngineMessage(message))
             },
@@ -2794,7 +2813,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             },
             openPeerContextMenu: { _, _, _, _, _ in
             },
-            openMessageReplies: { _, _, _ in
+            openMessageReplies: { id, _, _ in
+                feedActions?.chatStyle?.openReplies(id)
             },
             openReplyThreadOriginalMessage: { _ in
             },
@@ -2956,13 +2976,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 areStarReactionsEnabled: false,
                 isPremium: false,
                 accountPeer: accountPeer,
-                forceInlineReactions: true,
+                forceInlineReactions: feedActions?.chatStyle == nil,
                 isStandalone: isStandalone,
                 showTextAsPlaceholder: rank != nil,
-                hidesBubbleBackground: feedActions != nil,
+                hidesBubbleBackground: feedActions != nil && feedActions?.chatStyle == nil,
                 hidesAuthorHeader: feedActions != nil,
                 hidesShareButton: feedActions != nil,
-                hostHandlesGestures: feedActions != nil
+                hostHandlesGestures: feedActions != nil && feedActions?.chatStyle == nil,
+                separatesRoundVideoStatus: feedActions?.chatStyle != nil
             ),
             controllerInteraction: controllerInteraction,
             content: content,

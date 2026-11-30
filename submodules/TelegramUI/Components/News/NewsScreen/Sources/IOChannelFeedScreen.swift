@@ -1,8 +1,9 @@
 import AccountContext
 import AsyncDisplayKit
+import ChatMessageItemView
+import ComponentFlow
 import CoreList
 import CoreListComponentHost
-import CounterControllerTitleView
 import Display
 import Foundation
 import NewsFeedComponents
@@ -12,11 +13,15 @@ import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
 import UIKit
+import WallpaperBackgroundNode
 
 /// A feed of subscribed channels backed by the account's local histories.
 public final class IOChannelFeedScreen: ViewController {
     private let context: AccountContext
-    private let feedTitleView: CounterControllerTitleView
+    private let feedTitleView = IOChannelFeedTitleView(frame: .zero)
+    private lazy var wallpaper = createWallpaperBackgroundNode(context: self.context, forChatDisplay: true)
+    private let openRepliesImpl: (EngineMessage.Id, NavigationController, @escaping (ViewController, Any?) -> Void) -> Signal<Never, NoError>
+    private let repliesObservation = MetaDisposable()
     private var presentation: PresentationData
     private lazy var list = NewsFeedListView()
     private let tabsScrollView = UIScrollView()
@@ -30,6 +35,8 @@ public final class IOChannelFeedScreen: ViewController {
     private var selectedIds = ValuePromise<[EnginePeer.Id]>(ignoreRepeated: true)
     private var presentationObservation: Disposable?
     private var accountPeerObservation: Disposable?
+    private var reactionsObservation: Disposable?
+    private var hiddenMediaObservation: Disposable?
     private var feed: AddedFeedContext?
     private var feedState: AddedFeedContext.State?
     private var settings = IOChannelFeedSettings()
@@ -37,6 +44,9 @@ public final class IOChannelFeedScreen: ViewController {
     private var unreadCount = 0
     private var messages: [EngineMessage.Id: EngineMessage] = [:]
     private var accountPeer: EnginePeer?
+    private var availableReactions: AvailableReactions?
+    private var hiddenMedia: [EngineMessage.Id: [EngineRawMedia]] = [:]
+    private var hiddenMediaGeneration = 0
     private var expandedPosts = Set<AnyHashable>()
     private var layout: ContainerViewLayout?
     private var pullArmed = false
@@ -60,11 +70,11 @@ public final class IOChannelFeedScreen: ViewController {
     private lazy var settingsButton = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(self.openSettings))
     private lazy var readButton = UIBarButtonItem(image: UIImage(systemName: "checkmark.circle"), style: .plain, target: self, action: #selector(self.markAllRead))
 
-    public init(context: AccountContext) {
+    public init(context: AccountContext, openReplies: @escaping (EngineMessage.Id, NavigationController, @escaping (ViewController, Any?) -> Void) -> Signal<Never, NoError>) {
         self.context = context
+        self.openRepliesImpl = openReplies
         let presentation = context.sharedContext.currentPresentationData.with { $0 }
         self.presentation = presentation
-        self.feedTitleView = CounterControllerTitleView(theme: presentation.theme)
         super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentation))
         self.tabBarItem.image = UIImage(systemName: "newspaper")
         self.tabBarItem.selectedImage = UIImage(systemName: "newspaper.fill")
@@ -74,14 +84,13 @@ public final class IOChannelFeedScreen: ViewController {
         }
         self.statusBar.statusBarStyle = self.presentation.theme.rootController.statusBarStyle.style
         self.navigationItem.titleView = self.feedTitleView
-        self.navigationItem.rightBarButtonItems = [self.settingsButton, self.readButton]
+        self.navigationItem.rightBarButtonItems = [self.readButton, self.settingsButton]
         self.updateNavigation()
         self.updateNavigationLabels()
         self.presentationObservation = (context.sharedContext.presentationData
         |> deliverOnMainQueue).start(next: { [weak self] presentation in
             guard let self else { return }
             self.presentation = presentation
-            self.feedTitleView.theme = presentation.theme
             self.statusBar.statusBarStyle = presentation.theme.rootController.statusBarStyle.style
             self.setNavigationBarPresentationData(NavigationBarPresentationData(presentationData: presentation), animated: false)
             self.updateNavigation()
@@ -103,12 +112,17 @@ public final class IOChannelFeedScreen: ViewController {
     deinit {
         self.observation.dispose()
         self.feedObservation.dispose()
+        self.repliesObservation.dispose()
         self.presentationObservation?.dispose()
         self.accountPeerObservation?.dispose()
+        self.reactionsObservation?.dispose()
+        self.hiddenMediaObservation?.dispose()
     }
 
     override public func loadDisplayNode() {
         self.displayNode = ASDisplayNode()
+        self.displayNode.addSubnode(self.wallpaper)
+        self.wallpaper.view.isUserInteractionEnabled = false
         self.list.coreList.stacksFromBottom = true
         self.displayNode.view.addSubview(self.list)
         self.displayNode.view.addSubview(self.tabsScrollView)
@@ -127,7 +141,9 @@ public final class IOChannelFeedScreen: ViewController {
 
         self.list.onWillBeginDragging = { [weak self] in self?.pullArmed = false }
         self.list.onScrollOffsetChanged = { [weak self] _, _ in
-            guard let self, self.list.isDragging, !self.refreshVisible, self.feed != nil else { return }
+            guard let self else { return }
+            self.updateMessageVisibility()
+            guard self.list.isDragging, !self.refreshVisible, self.feed != nil else { return }
             let distance = self.list.pullDistance
             self.pullArmed = distance >= 54
             self.pullIndicator.center.y = self.list.insets.top + min(22, distance * 0.5)
@@ -147,6 +163,8 @@ public final class IOChannelFeedScreen: ViewController {
                 self?.loadOlderIfNeeded()
             }
         }
+        self.list.onVisibleRowsChanged = { [weak self] in self?.updateMessageVisibility() }
+        self.list.onProgrammaticScroll = { [weak self] in self?.updateMessageVisibility() }
         self.displayNodeDidLoad()
         self.wantsMessageRows.set(true)
 
@@ -154,6 +172,24 @@ public final class IOChannelFeedScreen: ViewController {
         |> deliverOnMainQueue).start(next: { [weak self] peer in
             self?.accountPeer = peer
             self?.updateRows()
+        })
+        self.reactionsObservation = (self.context.engine.stickers.availableReactions()
+        |> deliverOnMainQueue).start(next: { [weak self] reactions in
+            self?.availableReactions = reactions
+            self?.updateRows()
+        })
+        self.hiddenMediaObservation = (self.context.sharedContext.mediaManager.galleryHiddenMediaManager.hiddenIds()
+        |> deliverOnMainQueue).start(next: { [weak self] ids in
+            guard let self else { return }
+            var mediaByMessage: [EngineMessage.Id: [EngineRawMedia]] = [:]
+            for id in ids {
+                if case let .chat(accountId, messageId, media) = id, accountId == self.context.account.id {
+                    mediaByMessage[messageId, default: []].append(media)
+                }
+            }
+            self.hiddenMedia = mediaByMessage
+            self.hiddenMediaGeneration += 1
+            self.updateMessageVisibility()
         })
 
     }
@@ -185,6 +221,8 @@ public final class IOChannelFeedScreen: ViewController {
 
     private func updateListTheme() {
         self.displayNode.backgroundColor = self.presentation.theme.list.plainBackgroundColor
+        self.wallpaper.update(wallpaper: self.presentation.chatWallpaper, animated: false)
+        self.wallpaper.updateBubbleTheme(bubbleTheme: self.presentation.theme, bubbleCorners: self.presentation.chatBubbleCorners)
         self.list.reduceMotion = self.presentation.reduceMotion
         let accent = self.presentation.theme.list.itemAccentColor
         self.pullIndicator.tintColor = accent
@@ -249,20 +287,22 @@ public final class IOChannelFeedScreen: ViewController {
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         self.visible = false
+        self.updateMessageVisibility()
         self.allowsHistoryRequests.set(false)
     }
 
     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
         self.layout = layout
+        self.wallpaper.updateLayout(size: layout.size, displayMode: .aspectFill, transition: transition)
+        transition.updateFrame(node: self.wallpaper, frame: CGRect(origin: .zero, size: layout.size))
         self.updateRows()
     }
 
     private func updateNavigation() {
         let count = self.settings.showUnreadCounter ? self.unreadCount : 0
-        let title = count == 0 ? self.feedTitle : "\(self.feedTitle) (\(count))"
-        self.title = title
-        self.feedTitleView.title = CounterControllerTitle(title: title, counter: self.feed == nil ? nil : self.presentation.strings.SharedMedia_SimilarChannelCount(Int32(clamping: self.channelCount)))
+        self.title = self.feedTitle
+        self.feedTitleView.update(title: self.feedTitle, subtitle: self.presentation.strings.SharedMedia_SimilarChannelCount(Int32(clamping: self.channelCount)), unread: count, theme: self.presentation.theme)
         self.tabBarItem.title = self.feedTitle
         self.tabBarItem.badgeValue = count == 0 ? nil : String(count)
     }
@@ -333,19 +373,35 @@ public final class IOChannelFeedScreen: ViewController {
             skeleton = newsFeedSkeletonRowLayout(context: self.context, theme: self.presentation.theme, strings: self.presentation.strings, dateTimeFormat: self.presentation.dateTimeFormat, nameDisplayOrder: self.presentation.nameDisplayOrder, width: width)
             self.skeleton = (width, skeleton)
         }
-        let environment = NewsFeedItemEnvironment(
-            context: self.context, presentationData: self.presentation, skeletonRowLayout: skeleton,
-            rowLoading: self.list.rowLoading, openPost: { [weak self] peer, id in self?.openPost(peer: peer, id: id) },
-            postSwipe: nil, feedback: nil, postContextMenu: nil, floatingAvatarsChanged: nil, displayMode: .expanded,
-            rowModeOverrides: [], expandedContent: { [weak self] message, id in self?.expandedContent(message: message, id: id) },
-            showsReactions: true
-        )
         let entries = self.feedState?.entries ?? []
         var seen = Set<AnyHashable>()
+        var previousChannel: EnginePeer.Id?
         var items = entries.reversed().compactMap { entry -> CoreListComponentItem? in
             let identity = newsPostIdentity(entry)
-            guard seen.insert(identity).inserted else { return nil }
-            return newsPostItem(entry: entry, messages: self.messages, environment: environment)
+            let messages = entry.messageIds.compactMap { self.messages[$0] }
+            guard let first = messages.first, let channel = first.enginePeers[entry.peerId],
+                  seen.insert(identity).inserted else { return nil }
+            let showsChannel = previousChannel != channel.id
+            previousChannel = channel.id
+            return CoreListComponentItem(identity: identity, component: AnyComponent(IOChannelFeedPost(
+                context: self.context, presentation: self.presentation, background: self.wallpaper,
+                accountPeer: self.accountPeer, availableReactions: self.availableReactions,
+                channel: channel, messages: messages, showsChannel: showsChannel,
+                isExpanded: self.expandedPosts.contains(identity),
+                toggleExpanded: { [weak self] in
+                    guard let self else { return }
+                    if !self.expandedPosts.insert(identity).inserted { self.expandedPosts.remove(identity) }
+                    self.updateRows()
+                },
+                openPost: { [weak self] in self?.openPost(peer: channel, id: first.id) },
+                openChannel: { [weak self] peer in self?.openPeer(peer) },
+                openReplies: { [weak self] id in self?.openReplies(id) },
+                openMenu: { [weak self] message in self?.openPostMenu(message, channel: channel) },
+                openUrl: { [weak self] url in self?.openUrl(url) },
+                openMedia: { [weak self] message, node in self?.openMedia(message, source: node) ?? false },
+                openInstantPage: { [weak self] message in self?.openInstantPage(message) },
+                openMessage: { [weak self] id in self?.openPost(id: id) }
+            )))
         }
         let postCount = items.count
         let lastPostIdentity = items.last?.identity
@@ -383,6 +439,7 @@ public final class IOChannelFeedScreen: ViewController {
             scrollTo = nil
         }
         self.list.update(size: layout.size, insets: insets, items: items, scrollTo: scrollTo, anchorMode: .preserveVisibleContent, animatesInsertions: false, transition: .immediate)
+        self.updateMessageVisibility()
         if postCount > self.lastPostCount {
             Queue.mainQueue().async { [weak self] in
                 guard let self, self.list.coreList.reachedLoadedEdges.contains(.top) else { return }
@@ -449,25 +506,45 @@ public final class IOChannelFeedScreen: ViewController {
         self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigation, context: self.context, chatLocation: .peer(peer)))
     }
 
-    private func expandedContent(message: EngineMessage, id: AnyHashable) -> NewsFeedPostExpandedContent {
-        return NewsFeedPostExpandedContent(
-            presentationData: self.presentation, accountPeer: self.accountPeer, isTextExpanded: self.expandedPosts.contains(id),
-            toggleTextExpanded: { [weak self] in
-                guard let self else { return }
-                if !self.expandedPosts.insert(id).inserted { self.expandedPosts.remove(id) }
-                self.updateRows()
-            }, openUrl: { [weak self] url in
-                self?.openUrl(url)
-            }, openMedia: { [weak self] message, _, transition in
-                return self?.openMedia(message, transition: transition) ?? false
-            }, openPeer: { [weak self] peer in
-                self?.openPeer(peer)
-            }, openInstantPage: { [weak self] message in
-                guard let self, let navigation = self.navigationController as? NavigationController,
-                      let page = self.context.sharedContext.makeInstantPageController(context: self.context, message: message, sourcePeerType: nil) else { return }
-                navigation.pushViewController(page)
-            }, openMessage: { [weak self] id in self?.openPost(id: id) }
-        )
+    private func updateMessageVisibility() {
+        guard self.isNodeLoaded else { return }
+        let viewport = self.list.convert(self.list.viewport, to: self.wallpaper.view)
+        for host in self.list.coreList.loadedItemViews {
+            guard let post = (host as? CoreListComponentItemView)?.componentView as? IOChannelFeedPost.View else { continue }
+            post.updateViewport(viewport, in: self.wallpaper.view, isVisible: self.visible)
+            post.updateHiddenMedia(self.hiddenMedia, generation: self.hiddenMediaGeneration)
+        }
+    }
+
+    private func openInstantPage(_ message: EngineMessage) {
+        guard let navigation = self.navigationController as? NavigationController,
+              let page = self.context.sharedContext.makeInstantPageController(context: self.context, message: message, sourcePeerType: nil) else { return }
+        navigation.pushViewController(page)
+    }
+
+    private func openReplies(_ id: EngineMessage.Id) {
+        guard let navigation = self.navigationController as? NavigationController else { return }
+        self.repliesObservation.set(self.openRepliesImpl(id, navigation, { [weak self] controller, arguments in
+            self?.present(controller, in: .window(.root), with: arguments)
+        }).start())
+    }
+
+    private func openPostMenu(_ message: EngineMessage, channel: EnginePeer) {
+        let sheet = ActionSheetController(presentationData: self.presentation)
+        var items: [ActionSheetItem] = [ActionSheetButtonItem(title: self.isRussian ? "Перейти к посту в канале" : "Open post in channel", color: .accent, action: { [weak self, weak sheet] in
+            sheet?.dismissAnimated()
+            self?.openPost(peer: channel, id: message.id)
+        })]
+        if message.attributes.contains(where: { ($0 as? ReplyThreadMessageAttribute)?.commentsPeerId != nil }) {
+            items.append(ActionSheetButtonItem(title: self.isRussian ? "Комментарии" : "Comments", color: .accent, action: { [weak self, weak sheet] in
+                sheet?.dismissAnimated()
+                self?.openReplies(message.id)
+            }))
+        }
+        sheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
+            ActionSheetButtonItem(title: self.presentation.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak sheet] in sheet?.dismissAnimated() })
+        ])])
+        self.present(sheet, in: .window(.root))
     }
 
     private func openUrl(_ url: String) {
@@ -483,12 +560,12 @@ public final class IOChannelFeedScreen: ViewController {
         })
     }
 
-    private func openMedia(_ message: EngineMessage, transition: NewsGalleryTransition?) -> Bool {
+    private func openMedia(_ message: EngineMessage, source: ChatMessageItemView?) -> Bool {
         guard let navigation = self.navigationController as? NavigationController else { return false }
-        return self.context.sharedContext.openChatMessage(OpenChatMessageParams(context: self.context, chatLocation: .peer(id: message.id.peerId), chatFilterTag: nil, chatLocationContextHolder: nil, message: message._asMessage(), standalone: false, reverseMessageGalleryOrder: false, navigationController: navigation, dismissInput: {}, present: { [weak self] controller, arguments, _ in
+        return self.context.sharedContext.openChatMessage(OpenChatMessageParams(context: self.context, chatLocation: .peer(id: message.id.peerId), chatFilterTag: nil, chatLocationContextHolder: nil, message: message._asMessage(), standalone: false, copyProtected: message._asMessage().isCopyProtected(), reverseMessageGalleryOrder: false, navigationController: navigation, dismissInput: {}, present: { [weak self] controller, arguments, _ in
             self?.present(controller, in: .window(.root), with: arguments)
-        }, transitionNode: { _, _, _ in
-            return transition.map { ($0.node, $0.bounds, $0.snapshot) }
+        }, transitionNode: { [weak source] id, media, adjustRect in
+            return source?.transitionNode(id: id, media: media, adjustRect: adjustRect)
         }, addToTransitionSurface: { [weak self] view in
             self?.view.addSubview(view)
         }, openUrl: { [weak self] url in

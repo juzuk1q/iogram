@@ -78,6 +78,8 @@ public final class ChatMessageItemAssociatedData: Equatable {
     /// the host showing its own menu on a long press, and its tap recogniser fails on plain text instead of
     /// waiting for a double tap, so the host's tap fires.
     public let hostHandlesGestures: Bool
+    /// Reserve a line below round video for its status in a narrow Feed row.
+    public let separatesRoundVideoStatus: Bool
     public let isParticipant: Bool
     public let invitedOn: Int32?
     
@@ -125,7 +127,8 @@ public final class ChatMessageItemAssociatedData: Equatable {
         hidesBubbleBackground: Bool = false,
         hidesAuthorHeader: Bool = false,
         hidesShareButton: Bool = false,
-        hostHandlesGestures: Bool = false
+        hostHandlesGestures: Bool = false,
+        separatesRoundVideoStatus: Bool = false
     ) {
         self.automaticDownloadPeerType = automaticDownloadPeerType
         self.automaticDownloadPeerId = automaticDownloadPeerId
@@ -169,6 +172,7 @@ public final class ChatMessageItemAssociatedData: Equatable {
         self.hidesAuthorHeader = hidesAuthorHeader
         self.hidesShareButton = hidesShareButton
         self.hostHandlesGestures = hostHandlesGestures
+        self.separatesRoundVideoStatus = separatesRoundVideoStatus
         self.isParticipant = isParticipant
         self.invitedOn = invitedOn
     }
@@ -286,6 +290,9 @@ public final class ChatMessageItemAssociatedData: Equatable {
             return false
         }
         if lhs.hostHandlesGestures != rhs.hostHandlesGestures {
+            return false
+        }
+        if lhs.separatesRoundVideoStatus != rhs.separatesRoundVideoStatus {
             return false
         }
         if lhs.isParticipant != rhs.isParticipant {
