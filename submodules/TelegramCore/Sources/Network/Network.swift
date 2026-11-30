@@ -615,6 +615,9 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
                     return WebProxyTransport.shared.makeConnectionInterface(delegate: delegate, delegateQueue: delegateQueue)
                 }
             } else if initialActiveServer == nil, IOCoreConfig.current.wsProxyMode > 0, #available(iOS 12.0, macOS 14.0, *) {
+                if !isAppExtension {
+                    IOWsProxyDiagnostics.startBackgroundIfNeeded()
+                }
                 context.makeTcpConnectionInterface = { delegate, delegateQueue in
                     return IOWsProxyTcpConnectionInterface(delegate: delegate, delegateQueue: delegateQueue)
                 }
@@ -1215,6 +1218,9 @@ public final class Network: NSObject {
                 return WebProxyTransport.shared.makeConnectionInterface(delegate: delegate, delegateQueue: delegateQueue)
             }
         } else if activeServer == nil, IOCoreConfig.current.wsProxyMode > 0, #available(iOS 12.0, macOS 14.0, *) {
+            if !self.isAppExtension {
+                IOWsProxyDiagnostics.startBackgroundIfNeeded()
+            }
             self.context.makeTcpConnectionInterface = { delegate, delegateQueue in
                 return IOWsProxyTcpConnectionInterface(delegate: delegate, delegateQueue: delegateQueue)
             }

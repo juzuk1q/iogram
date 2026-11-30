@@ -32,7 +32,19 @@ public struct IOWsProxyDiagnosticRouteResult: Equatable {
 }
 
 public enum IOWsProxyDiagnostics {
-    /// Probes DC2 candidates without modifying runtime route preferences.
+    private static let backgroundStarted = Atomic(value: false)
+    private static let backgroundDisposable = MetaDisposable()
+
+    public static func startBackgroundIfNeeded() {
+        guard !backgroundStarted.swap(true) else { return }
+        backgroundDisposable.set(runDc2Diagnostics { _, finished in
+            if finished {
+                backgroundDisposable.set(nil)
+            }
+        })
+    }
+
+    /// An HTTP upgrade confirms reachability; MTProto responses confirm working routes.
     public static func runDc2Diagnostics(
         progress: @escaping ([IOWsProxyDiagnosticRouteResult], Bool) -> Void
     ) -> Disposable {
@@ -82,7 +94,8 @@ private final class IOWsProxyBalancer {
     private var lastFetchAttempt: TimeInterval = 0
     private var isFetching = false
 
-    private var bestRouteForKey: [String: String] = [:]
+    private var bestRouteForKey: [String: String] = UserDefaults.standard.dictionary(forKey: "io.wsProxyConfirmedRoutes") as? [String: String] ?? [:]
+    private var diagnosticSuccesses: [String: TimeInterval] = [:]
     private var bestCfDomainForDc: [Int: String] = [:]
     private var consecutiveFailures: [String: Int] = [:]
     private var cooldownUntil: [String: TimeInterval] = [:]
@@ -109,7 +122,6 @@ private final class IOWsProxyBalancer {
 
     func resetRoutingState() {
         self.lock.lock()
-        self.bestRouteForKey.removeAll()
         self.bestCfDomainForDc.removeAll()
         self.consecutiveFailures.removeAll()
         self.cooldownUntil.removeAll()
@@ -287,6 +299,9 @@ private final class IOWsProxyBalancer {
         self.lock.lock()
         let fetched = self.fetchedDomains
         let preferredCfDomain = self.bestCfDomainForDc[wsDc]
+        let confirmedRoutes = [self.bestRouteForKey["\(wsDc)_0"], self.bestRouteForKey["\(wsDc)_1"]].compactMap { $0 }
+        let now = CFAbsoluteTimeGetCurrent()
+        let successfulRoutes = self.diagnosticSuccesses.filter { $0.value > now }.map { $0.key }
         self.lock.unlock()
 
         let customList = self.customDomains()
@@ -300,8 +315,21 @@ private final class IOWsProxyBalancer {
         }
 
         let pool = fetched.isEmpty ? Self.defaultCfDomains : fetched
+        let hostPrefix = ":kws\(wsDc)."
+        for route in confirmedRoutes where route.hasPrefix("cf-") {
+            let parts = route.components(separatedBy: hostPrefix)
+            if parts.count == 2, !parts[1].isEmpty, seen.insert(parts[1]).inserted {
+                merged.append(parts[1])
+            }
+        }
         if let preferredCfDomain, pool.contains(preferredCfDomain), seen.insert(preferredCfDomain).inserted {
             merged.append(preferredCfDomain)
+        }
+
+        for domain in pool where successfulRoutes.contains(where: { $0.hasSuffix(".\(domain)") }) {
+            if seen.insert(domain).inserted {
+                merged.append(domain)
+            }
         }
 
         var remaining = pool.filter { !seen.contains($0) }
@@ -341,6 +369,23 @@ private final class IOWsProxyBalancer {
         return val
     }
 
+    func noteDiagnostic(routeId: String, succeeded: Bool) {
+        self.lock.lock()
+        if succeeded {
+            self.diagnosticSuccesses[routeId] = CFAbsoluteTimeGetCurrent() + 300.0
+        } else {
+            self.diagnosticSuccesses.removeValue(forKey: routeId)
+        }
+        self.lock.unlock()
+    }
+
+    func diagnosticSucceeded(routeId: String) -> Bool {
+        self.lock.lock()
+        let result = (self.diagnosticSuccesses[routeId] ?? 0.0) > CFAbsoluteTimeGetCurrent()
+        self.lock.unlock()
+        return result
+    }
+
     func markRouteSuccess(
         dc: Int,
         wsDc: Int,
@@ -353,6 +398,7 @@ private final class IOWsProxyBalancer {
         let key = "\(dc)_\(isMedia ? 1 : 0)"
         self.lock.lock()
         self.bestRouteForKey[key] = routeId
+        UserDefaults.standard.set(self.bestRouteForKey, forKey: "io.wsProxyConfirmedRoutes")
         self.consecutiveFailures.removeValue(forKey: routeId)
         self.cooldownUntil.removeValue(forKey: routeId)
         if let usedFronting {
@@ -387,8 +433,8 @@ private final class IOWsProxyBalancer {
             if self.cooldownUntil.count > 128 {
                 self.cooldownUntil = self.cooldownUntil.filter { $0.value > now }
             }
-            self.cooldownUntil[routeId] = now + 30.0
-            self.bestRouteForKey = self.bestRouteForKey.filter { $0.value != routeId }
+            self.cooldownUntil[routeId] = now + 180.0
+            self.diagnosticSuccesses.removeValue(forKey: routeId)
             if let dohHost {
                 self.dohCache.removeValue(forKey: dohHost)
             }
@@ -462,7 +508,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         2: "149.154.167.40",
         3: "149.154.175.117"
     ]
-    private static let cfConnectTimeouts: [Double] = [3.0, 3.0, 5.0, 5.0, 10.0]
+    private static let cfConnectTimeout: Double = 4.0
     private static let frontingSni = "sprinthost.ru"
     private static let happyEyeballsStagger: Double = 0.35
 
@@ -544,7 +590,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 for ip in directIps {
                     for fronted in frontingModes {
                         let sni = fronted ? Self.frontingSni : host
-                        let timeout = fronted ? 7.0 : 8.0
+                        let timeout = 4.0
                         let routeId = fronted ? "ws-ip-front:\(ip):\(host)" : "ws-ip:\(ip):\(host)"
                         let label = fronted ? "ws-ip \(ip) (\(host), front)" : "ws-ip \(ip) (\(host))"
                         appendCandidate(CandidateRoute(
@@ -568,7 +614,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 if let dohIp = balancer.cachedDoHIp(for: host) {
                     for fronted in frontingModes {
                         let sni = fronted ? Self.frontingSni : host
-                        let timeout = fronted ? 7.0 : 8.0
+                        let timeout = 4.0
                         let routeId = fronted ? "ws-doh-front:\(dohIp):\(host)" : "ws-doh:\(dohIp):\(host)"
                         let label = fronted ? "ws-doh \(dohIp) (\(host), front)" : "ws-doh \(dohIp) (\(host))"
                         appendCandidate(CandidateRoute(
@@ -590,7 +636,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 } else {
                     for fronted in frontingModes {
                         let sni = fronted ? Self.frontingSni : host
-                        let timeout = fronted ? 7.0 : 8.0
+                        let timeout = 4.0
                         let routeId = fronted ? "ws-dns-front:\(host)" : "ws-dns:\(host)"
                         let label = fronted ? "ws-dns \(host) (front)" : "ws-dns \(host)"
                         appendCandidate(CandidateRoute(
@@ -614,7 +660,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         }
 
         if !isTestDc {
-            let cfLimit = (mode == 2) ? 4 : 3
+            let cfLimit = 20
             let (customSet, cfDomains) = balancer.cfDomains(forWsDc: wsDc, limit: cfLimit)
 
             // Order CF attempts:
@@ -640,15 +686,13 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 cfPlan.append((domain, useTLS))
             }
 
-            var cfAttemptIdx = 0
             for (domain, useTLS) in cfPlan {
                 let cfHost = "kws\(wsDc).\(domain)"
                 let dohIp = balancer.cachedDoHIp(for: cfHost)
                 let connectHost = dohIp ?? cfHost
                 let port: UInt16 = useTLS ? 443 : 80
                 let sni: String? = useTLS ? cfHost : nil
-                let timeout = Self.cfConnectTimeouts[min(cfAttemptIdx, Self.cfConnectTimeouts.count - 1)]
-                cfAttemptIdx += 1
+                let timeout = Self.cfConnectTimeout
 
                 let prefix = useTLS
                     ? (dohIp != nil ? "cf-doh-tls" : "cf-tls")
@@ -657,7 +701,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 let routeId: String
                 let label: String
                 if let dohIp {
-                    routeId = "\(prefix):\(dohIp):\(cfHost)"
+                    routeId = "\(useTLS ? "cf-tls" : "cf-ws"):\(cfHost)"
                     label = "\(baseLabel) [\(dohIp)]"
                 } else {
                     routeId = "\(prefix):\(cfHost)"
@@ -705,19 +749,21 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         }
 
         let preferredId = balancer.preferredRouteId(dc: dc, isMedia: isMedia)
-        var healthyNonTcp: [CandidateRoute] = []
-        for route in nonTcp where !balancer.isInCooldown(routeId: route.id) {
-            if route.id == preferredId {
-                healthyNonTcp.insert(route, at: 0)
-            } else {
-                healthyNonTcp.append(route)
+        var healthyNonTcp = nonTcp.filter { !balancer.isInCooldown(routeId: $0.id) }
+        healthyNonTcp = healthyNonTcp.enumerated().sorted { lhs, rhs in
+            func rank(_ route: CandidateRoute) -> Int {
+                if route.id == preferredId { return 0 }
+                if balancer.diagnosticSucceeded(routeId: route.id) { return 1 }
+                if case .cloudflare = route.category { return 2 }
+                return 3
             }
-        }
+            let left = rank(lhs.element)
+            let right = rank(rhs.element)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map { $0.element }
 
-        // If all WS/CF candidates are quarantined so only TCP would remain, retry WS/CF again anyway.
         if healthyNonTcp.isEmpty && !nonTcp.isEmpty {
-            Logger.shared.log("IOWsProxy", "\(logPrefix) all WS/CF routes in cooldown for DC\(dc)\(isMedia ? "m" : ""); retrying WS/CF routes")
-            healthyNonTcp = nonTcp
+            Logger.shared.log("IOWsProxy", "\(logPrefix) all WS/CF routes in cooldown for DC\(dc)\(isMedia ? "m" : "")")
         }
 
         return healthyNonTcp + tcpOnly
@@ -1026,6 +1072,11 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 elapsedMs: elapsedMs
             )
             self.results.append(entry)
+            if case .ok = status {
+                IOWsProxyBalancer.shared.noteDiagnostic(routeId: candidate.id, succeeded: true)
+            } else {
+                IOWsProxyBalancer.shared.noteDiagnostic(routeId: candidate.id, succeeded: false)
+            }
 
             let logStatus: String
             switch status {
@@ -1100,6 +1151,8 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         var isUpgrading = false
         var wsHttpHandshakeDone = false
         var wsHttpBuffer = Data()
+        var wsProbeBuffer = Data()
+        var probeReady = false
         var lastWaitingError: NWError?
         var finished = false
 
@@ -1140,7 +1193,6 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         private var activeAttempts: [ActiveAttempt] = []
         private var staggerTimer: SwiftSignalKit.Timer?
         private var winningConnection: NWConnection?
-        private var firstReplyTimer: SwiftSignalKit.Timer?
         private var confirmWinningRoute: (() -> Void)?
 
         private var isWebSocketMode = true
@@ -1161,7 +1213,6 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         }
 
         deinit {
-            self.firstReplyTimer?.invalidate()
             self.staggerTimer?.invalidate()
             self.staggerTimer = nil
             for attempt in self.activeAttempts {
@@ -1241,6 +1292,9 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 self.sendPayload(data)
             } else {
                 self.pendingWrites.append(data)
+                for attempt in self.activeAttempts where attempt.probeReady && !attempt.finished {
+                    self.sendProbeData(data, attempt: attempt)
+                }
             }
         }
 
@@ -1319,6 +1373,8 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
             self.staggerTimer?.invalidate()
             self.staggerTimer = nil
 
+            guard self.activeAttempts.count < 4 else { return }
+
             guard self.nextCandidateIndex < self.candidates.count else {
                 return
             }
@@ -1334,7 +1390,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 let upcoming = self.candidates[self.nextCandidateIndex]
                 if case .directTcp = upcoming.category {
                     self.startTcpFallbackIfNeeded()
-                } else {
+                } else if self.activeAttempts.count < 4 {
                     let timer = SwiftSignalKit.Timer(timeout: IOWsProxyTcpConnectionInterface.happyEyeballsStagger, repeat: false, completion: { [weak self] in
                         self?.launchNextCandidate()
                     }, queue: self.queue)
@@ -1433,8 +1489,8 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                     }))
                     self.receiveLoop(connection: connection, attempt: attempt)
                 } else {
-                    self.promoteWinner(attempt: attempt, connection: connection, trailingWsBytes: Data())
-                    self.receiveLoop(connection: connection, attempt: nil)
+                    self.startMtprotoProbe(attempt: attempt)
+                    self.receiveLoop(connection: connection, attempt: attempt)
                 }
             case let .waiting(error):
                 attempt.lastWaitingError = error
@@ -1444,6 +1500,35 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
             default:
                 break
             }
+        }
+
+        private func startMtprotoProbe(attempt: ActiveAttempt) {
+            guard !attempt.finished, !attempt.probeReady else { return }
+            attempt.probeReady = true
+            attempt.isUpgrading = false
+            attempt.attemptTimer?.invalidate()
+            let timer = SwiftSignalKit.Timer(timeout: 8.0, repeat: false, completion: { [weak self, weak attempt] in
+                guard let self, let attempt else { return }
+                self.failAttempt(attempt, reason: "MTProto first reply timed out", countFailure: true)
+            }, queue: self.queue)
+            attempt.attemptTimer = timer
+            timer.start()
+            self.sendProbeData(self.header64, attempt: attempt)
+            for data in self.pendingWrites where !data.isEmpty {
+                self.sendProbeData(data, attempt: attempt)
+            }
+        }
+
+        private func sendProbeData(_ data: Data, attempt: ActiveAttempt) {
+            guard !data.isEmpty, !attempt.finished, let connection = attempt.connection else { return }
+            let wireData = attempt.isWebSocket ? Self.buildWsFrame(opcode: 0x2, payload: data) : data
+            connection.send(content: wireData, completion: .contentProcessed({ [weak self, weak attempt] error in
+                guard let self, let error else { return }
+                self.queue.async {
+                    guard let attempt, !attempt.finished, attempt.connection === connection else { return }
+                    self.failAttempt(attempt, reason: "MTProto send: \(error.localizedDescription)", countFailure: true)
+                }
+            }))
         }
 
         private func failAttempt(_ attempt: ActiveAttempt, reason: String, countFailure: Bool) {
@@ -1460,7 +1545,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
             self.activeAttempts.removeAll { $0 === attempt }
 
             let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - attempt.startedAt) * 1000.0).rounded())
-            let stage = attempt.isUpgrading ? "WebSocket Upgrade" : IOWsProxyTcpConnectionInterface.connectionStage(for: attempt.candidate.kind, waitingError: attempt.lastWaitingError)
+            let stage = attempt.probeReady ? "MTProto first reply" : (attempt.isUpgrading ? "WebSocket Upgrade" : IOWsProxyTcpConnectionInterface.connectionStage(for: attempt.candidate.kind, waitingError: attempt.lastWaitingError))
             Logger.shared.log("IOWsProxy", "\(self.logId) candidate \(attempt.candidate.id) failed (\(elapsedMs)ms, \(stage)): \(reason)")
 
             if countFailure {
@@ -1472,7 +1557,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 case .directTcp:
                     dohHost = nil
                 }
-                IOWsProxyBalancer.shared.markRouteFailed(routeId: attempt.candidate.id, dohHost: dohHost)
+                IOWsProxyBalancer.shared.markRouteFailed(routeId: attempt.candidate.id, dohHost: dohHost, immediateCooldown: attempt.probeReady)
             }
 
             self.advanceAfterAllAttemptsFailedOrAdvance()
@@ -1487,7 +1572,7 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                     if self.activeAttempts.isEmpty {
                         self.startTcpFallbackIfNeeded()
                     }
-                } else if self.activeAttempts.isEmpty {
+                } else if self.activeAttempts.count < 4 {
                     self.launchNextCandidate()
                 }
                 return
@@ -1513,6 +1598,8 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
             self.wsFrameBuffer.removeAll(keepingCapacity: true)
             self.wsFragmentBuffer.removeAll(keepingCapacity: true)
             self.wsClosed = false
+            self.sentInitFrame = true
+            self.pendingWrites.removeAll(keepingCapacity: false)
 
             for other in self.activeAttempts where other !== attempt {
                 other.finished = true
@@ -1560,37 +1647,12 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                     cfBaseDomain: cfBaseDomain
                 )
             }
-            let firstReplyTimer = SwiftSignalKit.Timer(timeout: 8.0, repeat: false, completion: { [weak self] in
-                guard let self, self.confirmWinningRoute != nil else { return }
-                IOWsProxyBalancer.shared.markRouteFailed(routeId: routeId, immediateCooldown: true)
-                self.failAll(error: nil, reason: "MTProto first reply timed out on \(routeId)")
-            }, queue: self.queue)
-            self.firstReplyTimer = firstReplyTimer
-            firstReplyTimer.start()
-
             let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - attempt.startedAt) * 1000.0).rounded()))
             Logger.shared.log("IOWsProxy", "\(self.logId) connected via \(attempt.candidate.id) (\(elapsedMs)ms)")
-
-            self.flushQueuedWrites()
 
             if !trailingWsBytes.isEmpty {
                 self.wsFrameBuffer.append(trailingWsBytes)
                 self.processWsFrames(connection: connection)
-            }
-        }
-
-        private func flushQueuedWrites() {
-            guard self.upstreamReady, let connection = self.winningConnection else { return }
-            if !self.sentInitFrame {
-                self.sentInitFrame = true
-                self.rawSendUpstream(connection: connection, payload: self.header64, isWebSocket: self.isWebSocketMode)
-            }
-            if !self.pendingWrites.isEmpty {
-                let queued = self.pendingWrites
-                self.pendingWrites.removeAll(keepingCapacity: true)
-                for chunk in queued where !chunk.isEmpty {
-                    self.rawSendUpstream(connection: connection, payload: chunk, isWebSocket: self.isWebSocketMode)
-                }
             }
         }
 
@@ -1645,7 +1707,13 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                     guard let attempt, !attempt.finished, attempt.connection === connection else { return }
 
                     if let data, !data.isEmpty {
-                        self.handleAttemptWsBytes(data, connection: connection, attempt: attempt)
+                        if attempt.isWebSocket {
+                            self.handleAttemptWsBytes(data, connection: connection, attempt: attempt)
+                        } else {
+                            self.promoteWinner(attempt: attempt, connection: connection, trailingWsBytes: Data())
+                            self.incomingBuffer.append(data)
+                            self.drainReadRequests()
+                        }
                         if self.upstreamReady && self.winningConnection === connection {
                             if let error {
                                 self.failAll(error: error, reason: "receive failed")
@@ -1682,6 +1750,10 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         }
 
         private func handleAttemptWsBytes(_ data: Data, connection: NWConnection, attempt: ActiveAttempt) {
+            if attempt.wsHttpHandshakeDone {
+                self.handleProbeFrames(data, connection: connection, attempt: attempt)
+                return
+            }
             attempt.wsHttpBuffer.append(data)
             let separator = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
             if let range = attempt.wsHttpBuffer.range(of: separator) {
@@ -1699,9 +1771,55 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
                 }
 
                 attempt.wsHttpHandshakeDone = true
-                self.promoteWinner(attempt: attempt, connection: connection, trailingWsBytes: remainder)
+                self.startMtprotoProbe(attempt: attempt)
+                if !remainder.isEmpty {
+                    self.handleProbeFrames(remainder, connection: connection, attempt: attempt)
+                }
             } else if attempt.wsHttpBuffer.count > 16384 {
                 self.failAttempt(attempt, reason: "HTTP upgrade response too large", countFailure: true)
+            }
+        }
+
+        private func handleProbeFrames(_ data: Data, connection: NWConnection, attempt: ActiveAttempt) {
+            attempt.wsProbeBuffer.append(data)
+            let bytes = attempt.wsProbeBuffer
+            var offset = 0
+            while bytes.count - offset >= 2 {
+                let start = bytes.startIndex + offset
+                let opcode = bytes[start] & 0x0f
+                let second = bytes[start + 1]
+                var length = UInt64(second & 0x7f)
+                var headerLength = 2
+                if length == 126 {
+                    guard bytes.count - offset >= 4 else { return }
+                    length = (UInt64(bytes[start + 2]) << 8) | UInt64(bytes[start + 3])
+                    headerLength = 4
+                } else if length == 127 {
+                    guard bytes.count - offset >= 10 else { return }
+                    length = 0
+                    for index in 0 ..< 8 {
+                        length = (length << 8) | UInt64(bytes[start + 2 + index])
+                    }
+                    headerLength = 10
+                }
+                guard length <= 16 * 1024 * 1024 else {
+                    self.failAttempt(attempt, reason: "oversized WebSocket frame", countFailure: true)
+                    return
+                }
+                let totalLength = headerLength + ((second & 0x80) != 0 ? 4 : 0) + Int(length)
+                guard bytes.count - offset >= totalLength else { return }
+                if opcode == 0x8 {
+                    self.failAttempt(attempt, reason: "WebSocket closed before MTProto reply", countFailure: true)
+                    return
+                }
+                if (opcode == 0x2 || opcode == 0x0) && length > 0 {
+                    self.promoteWinner(attempt: attempt, connection: connection, trailingWsBytes: bytes)
+                    return
+                }
+                offset += totalLength
+            }
+            if bytes.count > 16 * 1024 * 1024 {
+                self.failAttempt(attempt, reason: "WebSocket probe buffer too large", countFailure: true)
             }
         }
 
@@ -1791,8 +1909,6 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         private func drainReadRequests() {
             if !self.incomingBuffer.isEmpty, let confirm = self.confirmWinningRoute {
                 self.confirmWinningRoute = nil
-                self.firstReplyTimer?.invalidate()
-                self.firstReplyTimer = nil
                 confirm()
             }
             while !self.readRequests.isEmpty, !self.incomingBuffer.isEmpty {
@@ -1819,8 +1935,6 @@ final class IOWsProxyTcpConnectionInterface: NSObject, MTTcpConnectionInterface 
         }
 
         private func failAll(error: Error?, reason: String) {
-            self.firstReplyTimer?.invalidate()
-            self.firstReplyTimer = nil
             self.confirmWinningRoute = nil
             self.staggerTimer?.invalidate()
             self.staggerTimer = nil

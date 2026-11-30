@@ -4,6 +4,14 @@ import Display
 import AVFoundation
 import UIKit
 
+private func zoomLabel(_ level: CGFloat) -> String {
+    let value = (Double(level) * 10.0).rounded() / 10.0
+    if value.truncatingRemainder(dividingBy: 1.0) == 0.0 {
+        return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), value)
+    }
+    return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
+}
+
 final class RoundVideoCameraPickerController: ViewController {
     private let popup: UIVisualEffectView
     private let scrollView = UIScrollView()
@@ -61,7 +69,7 @@ final class RoundVideoCameraPickerController: ViewController {
         }
         for level in rearLevels {
             let button = UIButton(type: .system)
-            let number = level.formatted(.number.precision(.fractionLength(0...1)))
+            let number = zoomLabel(level)
             self.configure(button, title: number + "×")
             button.titleLabel?.adjustsFontSizeToFitWidth = true
             button.titleLabel?.minimumScaleFactor = 0.65
