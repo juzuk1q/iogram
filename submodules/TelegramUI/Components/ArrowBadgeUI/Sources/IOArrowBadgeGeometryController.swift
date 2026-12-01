@@ -1,9 +1,11 @@
 import AsyncDisplayKit
+import AppBundle
 import CoreGraphics
 import Dispatch
 import Display
 import EmojiStatusComponent
 import Foundation
+import ModelIO
 import QuartzCore
 import SceneKit
 import TelegramPresentationData
@@ -58,6 +60,7 @@ final class IOArrowBadgeGeometryController: ViewController {
     private let scrollView = UIScrollView()
     private let sceneView = SCNView(frame: .zero, options: nil)
     private let badgeNode = SCNNode()
+    private let rearEngravingNode = SCNNode()
     private let tiltNode = SCNNode()
     private let wireframeSwitch = UISwitch()
     private let statisticsSwitch = UISwitch()
@@ -75,6 +78,7 @@ final class IOArrowBadgeGeometryController: ViewController {
     private var elementColors: [UIColor] = []
     private var engravingRequest: String?
     private var hasEngraving = false
+    private var usesExteraLabMesh = false
     private var pendingEngravings: Set<String> = []
     private lazy var checkerboard = Self.makeCheckerboard()
     private lazy var motion = IOArrowBadgeMotion(sceneView: self.sceneView, badgeNode: self.badgeNode, tiltNode: self.tiltNode, sparklesNode: self.sparklesNode, poseSelected: { [weak self] index in
@@ -152,6 +156,7 @@ final class IOArrowBadgeGeometryController: ViewController {
 
         let stack = UIStackView(arrangedSubviews: [
             self.sceneView,
+            self.makeLabel(self.usesExteraLabMesh ? strings.IO_ArrowBadgeLab_ModelLoaded : strings.IO_ArrowBadgeLab_ModelUnavailable, style: .footnote),
             self.modeControl,
             self.angleControl,
             self.makeMotionButtons(),
@@ -271,7 +276,21 @@ final class IOArrowBadgeGeometryController: ViewController {
                 return UIColor(hue: CGFloat(index) / CGFloat(elementCount), saturation: 0.76, brightness: 0.92, alpha: 1.0)
             }
         }
-        self.badgeNode.geometry = geometry
+        if let mesh = Self.loadExteraLabMesh(name: "IOExteraArrowLab"),
+           let rearMesh = Self.loadExteraLabMesh(name: "IOExteraArrowLabRear") {
+            self.badgeNode.geometry = SCNGeometry(mdlMesh: mesh)
+            self.badgeNode.scale = SCNVector3(x: 1.0 / 32.0, y: 1.0 / 32.0, z: 1.0 / 32.0)
+            self.rearEngravingNode.geometry = SCNGeometry(mdlMesh: rearMesh)
+            self.rearEngravingNode.geometry?.materials = [self.engravedMaterial]
+            // Offset in mesh coordinates to keep the overlay clear of the original surface.
+            self.rearEngravingNode.position.z = -0.03
+            self.rearEngravingNode.isHidden = true
+            self.badgeNode.addChildNode(self.rearEngravingNode)
+            self.usesExteraLabMesh = true
+            self.elementColors = [.systemBlue]
+        } else {
+            self.badgeNode.geometry = geometry
+        }
 
         let scene = SCNScene()
         scene.rootNode.addChildNode(self.tiltNode)
@@ -292,11 +311,19 @@ final class IOArrowBadgeGeometryController: ViewController {
         self.engravedMaterial.roughness.contents = NSNumber(value: self.studioParameters.roughness)
         self.engravedMaterial.normal.intensity = CGFloat(self.studioParameters.normalStrength)
         // Back at yaw pi: rear-view right is model-space -X. Share the same vertical ramp as Studio.
-        self.engravedMaterial.shaderModifiers = [.geometry: """
-            #pragma body
-            _geometry.texcoords[0].x = clamp(0.5 - 0.5 * _geometry.position.x, 0.0, 1.0);
-            _geometry.texcoords[0].y = clamp(0.5 - 0.5 * _geometry.position.y, 0.0, 1.0);
-            """]
+        if self.usesExteraLabMesh {
+            self.engravedMaterial.shaderModifiers = [.geometry: """
+                #pragma body
+                _geometry.texcoords[0].x = clamp(0.5 - 0.015625 * _geometry.position.x, 0.0, 1.0);
+                _geometry.texcoords[0].y = clamp(0.5 - 0.015625 * _geometry.position.y, 0.0, 1.0);
+                """]
+        } else {
+            self.engravedMaterial.shaderModifiers = [.geometry: """
+                #pragma body
+                _geometry.texcoords[0].x = clamp(0.5 - 0.5 * _geometry.position.x, 0.0, 1.0);
+                _geometry.texcoords[0].y = clamp(0.5 - 0.5 * _geometry.position.y, 0.0, 1.0);
+                """]
+        }
         scene.lightingEnvironment.intensity = CGFloat(self.studioParameters.gloss)
 
         self.keyLight.type = .directional
@@ -336,17 +363,33 @@ final class IOArrowBadgeGeometryController: ViewController {
         }
     }
 
+    private static func loadExteraLabMesh(name: String) -> MDLMesh? {
+        guard let url = getAppBundle().url(forResource: name, withExtension: "obj") else {
+            return nil
+        }
+        let asset = MDLAsset(url: url)
+        guard asset.count > 0 else { return nil }
+        return asset.object(at: 0) as? MDLMesh
+    }
+
     private func installStudioTextures(_ textures: IOArrowBadgeStudioTextures) {
         if let gradient = textures.gradient {
             self.studioMaterial.diffuse.contents = UIImage(cgImage: gradient)
             self.studioMaterial.diffuse.minificationFilter = .linear
             self.studioMaterial.diffuse.magnificationFilter = .linear
             self.studioMaterial.diffuse.mipFilter = .linear
-            // Sample the color ramp by model height across the faces, sides and bevels.
-            self.studioMaterial.shaderModifiers = [.geometry: """
-                #pragma body
-                _geometry.texcoords[0].y = clamp(0.5 - 0.5 * _geometry.position.y, 0.0, 1.0);
-                """]
+            // Shader positions are mesh-local, before the node's scale is applied.
+            if self.usesExteraLabMesh {
+                self.studioMaterial.shaderModifiers = [.geometry: """
+                    #pragma body
+                    _geometry.texcoords[0].y = clamp(0.5 - 0.015625 * _geometry.position.y, 0.0, 1.0);
+                    """]
+            } else {
+                self.studioMaterial.shaderModifiers = [.geometry: """
+                    #pragma body
+                    _geometry.texcoords[0].y = clamp(0.5 - 0.5 * _geometry.position.y, 0.0, 1.0);
+                    """]
+            }
         }
         if let environment = textures.environment {
             self.sceneView.scene?.lightingEnvironment.contents = UIImage(cgImage: environment)
@@ -477,6 +520,7 @@ final class IOArrowBadgeGeometryController: ViewController {
         case .studio:
             self.applyStudioMaterials()
         case .colors, .uv:
+            self.rearEngravingNode.isHidden = true
             self.badgeNode.geometry?.materials = self.elementColors.map { color in
                 let material = SCNMaterial()
                 material.lightingModel = .constant
@@ -501,6 +545,10 @@ final class IOArrowBadgeGeometryController: ViewController {
     private func applyStudioMaterials() {
         guard let geometry = self.badgeNode.geometry else { return }
         geometry.materials = [self.studioMaterial]
+        if self.usesExteraLabMesh {
+            self.rearEngravingNode.isHidden = !self.hasEngraving
+            return
+        }
         guard self.hasEngraving else { return }
         let center = IOArrowBadgeEngraving.center
         let from = SCNVector3(x: Float(center.x), y: Float(center.y), z: -2.0)
@@ -535,6 +583,9 @@ final class IOArrowBadgeGeometryController: ViewController {
             slider.maximumValue = range.upperBound
             slider.value = value
             slider.isContinuous = setting != .depth && setting != .bevel
+            if self.usesExteraLabMesh && (setting == .depth || setting == .bevel) {
+                slider.isEnabled = false
+            }
             slider.minimumTrackTintColor = self.presentationData.theme.list.itemAccentColor
             slider.accessibilityLabel = name
             slider.addTarget(self, action: #selector(self.updateStudioParameters), for: .valueChanged)
@@ -558,7 +609,7 @@ final class IOArrowBadgeGeometryController: ViewController {
     @objc private func updateStudioParameters() {
         guard let depth = self.sliders[.depth], let bevel = self.sliders[.bevel],
               let roughness = self.sliders[.roughness], let gloss = self.sliders[.gloss],
-              let keyLight = self.sliders[.keyLight], let geometry = self.badgeNode.geometry as? SCNShape else {
+              let keyLight = self.sliders[.keyLight] else {
             return
         }
         let clampedBevel = min(bevel.value, self.bevelMaximum(depth: depth.value))
@@ -566,7 +617,7 @@ final class IOArrowBadgeGeometryController: ViewController {
         bevel.value = clampedBevel
 
         // Retessellate only on a depth or bevel change, after the slider is released.
-        if self.studioParameters.depth != depth.value || self.studioParameters.bevel != clampedBevel {
+        if let geometry = self.badgeNode.geometry as? SCNShape, self.studioParameters.depth != depth.value || self.studioParameters.bevel != clampedBevel {
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.0
             // Shrink the old bevel before shrinking the extrusion.

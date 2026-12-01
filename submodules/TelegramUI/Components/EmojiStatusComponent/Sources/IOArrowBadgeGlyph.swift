@@ -213,7 +213,8 @@ public extension EmojiStatusComponent.Content {
     static func ioExteraBadge(_ badge: IOExteraBadgeResolved, animationSize: CGSize, placeholderColor: UIColor, accent: UIColor, dark: Bool) -> Self {
         switch badge.asset {
         case .arrow?:
-            return .arrowBadge(colorRGB: badge.colorRGB, dark: dark, appearance: .arrow)
+            let documentId = badge.documentId > 0 ? badge.documentId : IOExteraBadges.supporterBadgeDocumentId
+            return .animation(content: .customEmoji(fileId: documentId), size: animationSize, placeholderColor: placeholderColor, themeColor: accent, loopMode: .forever)
         case .rosette?:
             return .arrowBadge(colorRGB: badge.colorRGB, dark: dark, appearance: .officialRosette)
         case let .telegramDocument(documentId)?:

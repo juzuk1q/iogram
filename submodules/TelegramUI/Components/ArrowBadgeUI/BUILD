@@ -8,6 +8,7 @@ swift_library(
     deps = [
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/Display:Display",
+        "//submodules/AppBundle:AppBundle",
         "//submodules/TelegramPresentationData:TelegramPresentationData",
         "//submodules/TelegramUI/Components/EmojiStatusComponent",
     ],

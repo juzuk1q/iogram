@@ -286,7 +286,7 @@ private enum IOMainHubEntry: ItemListNodeEntry {
                 arguments.openUrl("https://github.com/AyuGram/AyuGramDesktop")
             })
         case .linksFooter:
-            return ItemListTextItem(presentationData: presentationData, text: .plain("Features inspired by exteraGram and AyuGram."), sectionId: self.section)
+            return ItemListTextItem(presentationData: presentationData, text: .plain("Includes material based on exteraGram. Features inspired by exteraGram and AyuGram."), sectionId: self.section)
         }
     }
 }

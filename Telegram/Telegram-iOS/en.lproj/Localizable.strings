@@ -84,6 +84,8 @@
 "IO.ArrowBadgeLab.CustomDescriptionSample" = "%@ uses a numbered badge and your profile avatar. The description spans several lines so you can check wrapping at larger text sizes. Swipe up to dismiss, or leave the banner open to check its timeout.";
 "IO.ArrowBadgeLab.StandardTooltip" = "Standard badge tooltip preview";
 "IO.ArrowBadgeLab.Geometry" = "3D geometry";
+"IO.ArrowBadgeLab.ModelLoaded" = "exteraGram model loaded";
+"IO.ArrowBadgeLab.ModelUnavailable" = "exteraGram model unavailable; showing the previous geometry.";
 "IO.ArrowBadgeLab.GeometryPose" = "Viewing angle";
 "IO.ArrowBadgeLab.GeometryFront" = "Front";
 "IO.ArrowBadgeLab.GeometryAngle" = "Angle";
