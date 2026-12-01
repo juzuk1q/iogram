@@ -2743,6 +2743,7 @@ extension ChatControllerImpl {
                 return
             }
             strongSelf.beginMediaRecordingRequestId += 1
+            strongSelf.lockMediaRecordingRequestId = nil
             strongSelf.dismissMediaRecorder(action)
         }, stopMediaRecording: { [weak self] in
             guard let strongSelf = self else {
@@ -3024,6 +3025,8 @@ extension ChatControllerImpl {
             }
             
             strongSelf.recordingModeFeedback?.impact()
+            strongSelf.beginMediaRecordingRequestId += 1
+            strongSelf.lockMediaRecordingRequestId = nil
             var updatedMode: ChatTextInputMediaRecordingButtonMode?
             
             strongSelf.updateChatPresentationInterfaceState(interactive: true, {

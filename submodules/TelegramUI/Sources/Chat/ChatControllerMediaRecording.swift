@@ -149,17 +149,8 @@ extension ChatControllerImpl {
     }
     
     func requestVideoRecorder() {
-        if let picker = self.videoCameraPickerController as? RoundVideoCameraPickerController {
-            picker.cancel()
-            return
-        }
-        if self.videoRecorderValue == nil && self.videoCameraPickerController == nil {
-            if let currentInputPanelFrame = self.chatDisplayNode.currentInputPanelFrame() {
-                if self.recorderFeedback == nil {
-                    self.recorderFeedback = HapticFeedback()
-                    self.recorderFeedback?.prepareImpact(.light)
-                }
-                
+        if self.audioRecorderValue == nil && self.videoRecorderValue == nil && self.videoCameraPickerController == nil {
+            if self.chatDisplayNode.currentInputPanelFrame() != nil {
                 var isScheduledMessages = false
                 if case .scheduledMessages = self.presentationInterfaceState.subject {
                     isScheduledMessages = true
@@ -180,17 +171,25 @@ extension ChatControllerImpl {
                     isBot = true
                 }
                 
-                let presentRecorder: (Camera.Position, CGFloat) -> Void = { [weak self] initialPosition, initialZoom in
-                    guard let self else {
+                let requestId = self.beginMediaRecordingRequestId
+                let presentRecorder: (Camera.Position, Bool) -> Void = { [weak self] initialPosition, lockAfterSelection in
+                    guard let self, self.beginMediaRecordingRequestId == requestId,
+                          self.audioRecorderValue == nil, self.videoRecorderValue == nil,
+                          let currentInputPanelFrame = self.chatDisplayNode.currentInputPanelFrame() else {
                         return
                     }
+                    if self.recorderFeedback == nil {
+                        self.recorderFeedback = HapticFeedback()
+                        self.recorderFeedback?.prepareImpact(.light)
+                    }
+                    self.lastRoundVideoCameraPosition = initialPosition
                     let controller = VideoMessageCameraScreen(
                         context: self.context,
                         updatedPresentationData: self.updatedPresentationData,
                         allowLiveUpload: allowLiveUpload,
                         viewOnceAvailable: viewOnceAvailable,
                         initialPosition: initialPosition,
-                        initialZoom: initialZoom,
+                        initialZoom: 1.0,
                         inputPanelFrame: (currentInputPanelFrame, self.chatDisplayNode.inputNode != nil),
                         chatNode: self.chatDisplayNode.historyNode,
                         completion: { [weak self] message, silentPosting, scheduleTime, repeatPeriod in
@@ -253,14 +252,20 @@ extension ChatControllerImpl {
                         }
                         self.resumeMediaRecorder()
                     }
+                    if lockAfterSelection {
+                        // Choosing a camera is a separate touch after the recording gesture.
+                        self.lockMediaRecordingRequestId = requestId
+                    }
                     self.videoRecorder.set(.single(controller))
                 }
                 
-                if IOCoreConfig.current.askRoundVideoCameraBeforeRecording {
+                switch IOCoreConfig.current.roundVideoCameraMode {
+                case .ask:
                     let presentationData = self.presentationData
                     let isRu = presentationData.strings.baseLanguageCode == "ru"
                     guard let initialAnchor = self.chatDisplayNode.roundVideoPickerAnchor() else {
-                        presentRecorder(.front, 1.0)
+                        self.beginMediaRecordingRequestId += 1
+                        self.lockMediaRecordingRequestId = nil
                         return
                     }
                     let picker = RoundVideoCameraPickerController(
@@ -270,32 +275,34 @@ extension ChatControllerImpl {
                         initialAnchor: initialAnchor,
                         source: { [weak self] in self?.chatDisplayNode.roundVideoPickerAnchor() }
                     )
-                    picker.completion = { [weak self] selection in
-                        guard let self else { return }
+                    picker.completion = { [weak self, weak picker] selection in
+                        guard let self, let picker, self.videoCameraPickerController === picker else { return }
                         self.videoCameraPickerController = nil
+                        guard self.beginMediaRecordingRequestId == requestId,
+                              self.audioRecorderValue == nil, self.videoRecorderValue == nil else { return }
                         if let position = selection {
-                            self.lastRoundVideoCameraPosition = position
-                            self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
-                            presentRecorder(position, 1.0)
+                            presentRecorder(position, true)
                         } else {
                             self.beginMediaRecordingRequestId += 1
                             self.lockMediaRecordingRequestId = nil
-                            self.recorderFeedback = nil
-                            self.updateChatPresentationInterfaceState(animated: true, interactive: true, {
-                                $0.updatedInputTextPanelState { $0.withUpdatedMediaRecordingState(nil) }
-                            })
                         }
                     }
                     self.videoCameraPickerController = picker
                     self.present(picker, in: .window(.root))
-                } else {
-                    presentRecorder(.front, 1.0)
+                case .front:
+                    presentRecorder(.front, false)
+                case .rear:
+                    presentRecorder(.back, false)
                 }
             }
         }
     }
     
     func dismissMediaRecorder(_ action: ChatFinishMediaRecordingAction) {
+        if case .dismiss = action, let picker = self.videoCameraPickerController as? RoundVideoCameraPickerController {
+            picker.cancel()
+            return
+        }
         var updatedAction = action
         var isScheduledMessages = false
         if case .scheduledMessages = self.presentationInterfaceState.subject {

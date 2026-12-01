@@ -13,6 +13,12 @@ public enum IOStickerShape: Int32, CaseIterable, Sendable {
     }
 }
 
+public enum IORoundVideoCameraMode: Int32, CaseIterable, Sendable {
+    case ask = 1
+    case front = 0
+    case rear = 2
+}
+
 public struct IOCoreConfig: Equatable {
     public var saveDeletedMessages: Bool
     public var saveMessagesHistory: Bool
@@ -52,7 +58,7 @@ public struct IOCoreConfig: Equatable {
     public var spoofSystemVersion: String
     public var ghostAskBeforeReadingStories: Bool
     public var roundVideo60Fps: Bool
-    public var askRoundVideoCameraBeforeRecording: Bool
+    public var roundVideoCameraMode: IORoundVideoCameraMode
     public var roundVideoMaxZoomMode: Int32
     public var showContactsTab: Bool
     public var stickerShape: Int32
@@ -99,7 +105,7 @@ public struct IOCoreConfig: Equatable {
         spoofSystemVersion: "",
         ghostAskBeforeReadingStories: true,
         roundVideo60Fps: true,
-        askRoundVideoCameraBeforeRecording: false,
+        roundVideoCameraMode: .front,
         roundVideoMaxZoomMode: 1,
         showContactsTab: false,
         stickerShape: 0,
@@ -145,7 +151,7 @@ public struct IOCoreConfig: Equatable {
         spoofSystemVersion: String = "",
         ghostAskBeforeReadingStories: Bool = true,
         roundVideo60Fps: Bool = true,
-        askRoundVideoCameraBeforeRecording: Bool = false,
+        roundVideoCameraMode: IORoundVideoCameraMode = .front,
         roundVideoMaxZoomMode: Int32 = 1,
         showContactsTab: Bool = false,
         stickerShape: Int32 = 0,
@@ -189,7 +195,7 @@ public struct IOCoreConfig: Equatable {
         self.spoofSystemVersion = spoofSystemVersion
         self.ghostAskBeforeReadingStories = ghostAskBeforeReadingStories
         self.roundVideo60Fps = roundVideo60Fps
-        self.askRoundVideoCameraBeforeRecording = askRoundVideoCameraBeforeRecording
+        self.roundVideoCameraMode = roundVideoCameraMode
         self.roundVideoMaxZoomMode = roundVideoMaxZoomMode
         self.showContactsTab = showContactsTab
         self.stickerShape = IOStickerShape(storedValue: stickerShape).rawValue

@@ -93,7 +93,7 @@ public struct IOSettings: Codable, Equatable {
     public var textReplacements: [IOTextReplacementRule]
     public var ghostAskBeforeReadingStories: Bool
     public var roundVideo60Fps: Bool
-    public var askRoundVideoCameraBeforeRecording: Bool
+    public var roundVideoCameraMode: IORoundVideoCameraMode
     public var roundVideoMaxZoomMode: Int32
     public var showContactsTab: Bool
     public var stickerShape: Int32
@@ -173,7 +173,7 @@ public struct IOSettings: Codable, Equatable {
             textReplacements: [],
             ghostAskBeforeReadingStories: true,
             roundVideo60Fps: true,
-            askRoundVideoCameraBeforeRecording: false,
+            roundVideoCameraMode: .front,
             roundVideoMaxZoomMode: 1,
             showContactsTab: false,
             stickerShape: 0,
@@ -254,7 +254,7 @@ public struct IOSettings: Codable, Equatable {
         textReplacements: [IOTextReplacementRule] = [],
         ghostAskBeforeReadingStories: Bool = true,
         roundVideo60Fps: Bool = true,
-        askRoundVideoCameraBeforeRecording: Bool = false,
+        roundVideoCameraMode: IORoundVideoCameraMode = .front,
         roundVideoMaxZoomMode: Int32 = 1,
         showContactsTab: Bool = false,
         stickerShape: Int32 = 0,
@@ -332,7 +332,7 @@ public struct IOSettings: Codable, Equatable {
         self.textReplacements = textReplacements
         self.ghostAskBeforeReadingStories = ghostAskBeforeReadingStories
         self.roundVideo60Fps = roundVideo60Fps
-        self.askRoundVideoCameraBeforeRecording = askRoundVideoCameraBeforeRecording
+        self.roundVideoCameraMode = roundVideoCameraMode
         self.roundVideoMaxZoomMode = roundVideoMaxZoomMode
         self.showContactsTab = showContactsTab
         self.stickerShape = IOStickerShape(storedValue: stickerShape).rawValue
@@ -419,7 +419,12 @@ public struct IOSettings: Codable, Equatable {
         self.textReplacements = try container.decodeIfPresent([IOTextReplacementRule].self, forKey: "textReplacements") ?? []
         self.ghostAskBeforeReadingStories = (try container.decodeIfPresent(Int32.self, forKey: "ghostAskBeforeReadingStories") ?? 1) != 0
         self.roundVideo60Fps = (try container.decodeIfPresent(Int32.self, forKey: "roundVideo60Fps") ?? 1) != 0
-        self.askRoundVideoCameraBeforeRecording = (try container.decodeIfPresent(Int32.self, forKey: "askRoundVideoCameraBeforeRecording") ?? 0) != 0
+        if let value = try container.decodeIfPresent(Int32.self, forKey: "roundVideoCameraMode"), let mode = IORoundVideoCameraMode(rawValue: value) {
+            self.roundVideoCameraMode = mode
+        } else {
+            let ask = (try container.decodeIfPresent(Int32.self, forKey: "askRoundVideoCameraBeforeRecording") ?? 0) != 0
+            self.roundVideoCameraMode = ask ? .ask : .front
+        }
         self.roundVideoMaxZoomMode = try container.decodeIfPresent(Int32.self, forKey: "roundVideoMaxZoomMode") ?? 1
         self.showContactsTab = (try container.decodeIfPresent(Int32.self, forKey: "showContactsTab") ?? 0) != 0
         self.stickerShape = IOStickerShape(storedValue: try container.decodeIfPresent(Int32.self, forKey: "stickerShape") ?? 0).rawValue
@@ -505,7 +510,8 @@ public struct IOSettings: Codable, Equatable {
         try container.encode(self.textReplacements, forKey: "textReplacements")
         try container.encode((self.ghostAskBeforeReadingStories ? 1 : 0) as Int32, forKey: "ghostAskBeforeReadingStories")
         try container.encode((self.roundVideo60Fps ? 1 : 0) as Int32, forKey: "roundVideo60Fps")
-        try container.encode((self.askRoundVideoCameraBeforeRecording ? 1 : 0) as Int32, forKey: "askRoundVideoCameraBeforeRecording")
+        try container.encode(self.roundVideoCameraMode.rawValue, forKey: "roundVideoCameraMode")
+        try container.encode((self.roundVideoCameraMode == .ask ? 1 : 0) as Int32, forKey: "askRoundVideoCameraBeforeRecording")
         try container.encode(self.roundVideoMaxZoomMode, forKey: "roundVideoMaxZoomMode")
         try container.encode((self.showContactsTab ? 1 : 0) as Int32, forKey: "showContactsTab")
         try container.encode(self.stickerShape, forKey: "stickerShape")
@@ -570,7 +576,7 @@ public struct IOSettings: Codable, Equatable {
             spoofSystemVersion: settings.spoofSystemVersion,
             ghostAskBeforeReadingStories: settings.ghostAskBeforeReadingStories,
             roundVideo60Fps: settings.roundVideo60Fps,
-            askRoundVideoCameraBeforeRecording: settings.askRoundVideoCameraBeforeRecording,
+            roundVideoCameraMode: settings.roundVideoCameraMode,
             roundVideoMaxZoomMode: settings.roundVideoMaxZoomMode,
             showContactsTab: settings.showContactsTab,
             stickerShape: settings.stickerShape,
@@ -652,7 +658,8 @@ public struct IOSettings: Codable, Equatable {
             "spoofSystemVersion": self.spoofSystemVersion,
             "ghostAskBeforeReadingStories": self.ghostAskBeforeReadingStories,
             "roundVideo60Fps": self.roundVideo60Fps,
-            "askRoundVideoCameraBeforeRecording": self.askRoundVideoCameraBeforeRecording,
+            "roundVideoCameraMode": self.roundVideoCameraMode.rawValue,
+            "askRoundVideoCameraBeforeRecording": self.roundVideoCameraMode == .ask,
             "roundVideoMaxZoomMode": self.roundVideoMaxZoomMode,
             "showContactsTab": self.showContactsTab,
             "stickerShape": self.stickerShape,
@@ -783,7 +790,13 @@ public struct IOSettings: Codable, Equatable {
         if let v = sourceDict["spoofSystemVersion"] as? String { updated.spoofSystemVersion = v; count += 1 }
         if let v = boolValue(["ghostAskBeforeReadingStories"]) { updated.ghostAskBeforeReadingStories = v; count += 1 }
         if let v = boolValue(["roundVideo60Fps"]) { updated.roundVideo60Fps = v; count += 1 }
-        if let v = boolValue(["askRoundVideoCameraBeforeRecording"]) { updated.askRoundVideoCameraBeforeRecording = v; count += 1 }
+        if let value = intValue(["roundVideoCameraMode"]), let mode = IORoundVideoCameraMode(rawValue: value) {
+            updated.roundVideoCameraMode = mode
+            count += 1
+        } else if let ask = boolValue(["askRoundVideoCameraBeforeRecording"]) {
+            updated.roundVideoCameraMode = ask ? .ask : .front
+            count += 1
+        }
         if let v = intValue(["roundVideoMaxZoomMode"]) { updated.roundVideoMaxZoomMode = v; count += 1 }
         if let v = boolValue(["showContactsTab"]) { updated.showContactsTab = v; count += 1 }
         if let v = intValue(["stickerShape"]) { updated.stickerShape = IOStickerShape(storedValue: v).rawValue; count += 1 }

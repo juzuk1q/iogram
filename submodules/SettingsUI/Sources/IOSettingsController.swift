@@ -1233,6 +1233,7 @@ private struct IOChatsArguments {
     let pickStickerShape: (IOStickerShape) -> Void
     let pickDoubleTapSeek: (Int32) -> Void
     let pickRoundVideoMaxZoomMode: (Int32) -> Void
+    let pickRoundVideoCameraMode: (IORoundVideoCameraMode) -> Void
     let pickEditedAppearance: (Bool) -> Void
     let pickGesture: (IOChatGesture, Int32) -> Void
     let openTextReplacement: () -> Void
@@ -1286,6 +1287,16 @@ private enum IOChatGesture: Equatable {
     }
 }
 
+private extension IORoundVideoCameraMode {
+    func title(strings: PresentationStrings) -> String {
+        switch self {
+        case .ask: return strings.IO_Chats_RoundVideoCameraAsk
+        case .front: return strings.VoiceChat_VideoPreviewFrontCamera
+        case .rear: return strings.VoiceChat_VideoPreviewBackCamera
+        }
+    }
+}
+
 private enum IOChatsSection: Int32 {
     case stickers
     case stickersAndEmoji
@@ -1326,6 +1337,7 @@ private enum IOChatsEntry: ItemListNodeEntry {
     case textReplacement(Int)
     case editedAppearance(Bool)
     case roundVideoMaxZoomMode(Int32)
+    case roundVideoCameraMode(IORoundVideoCameraMode)
     case doubleTapSeek(Int32)
 
     private var group: IOChatsSection {
@@ -1340,7 +1352,7 @@ private enum IOChatsEntry: ItemListNodeEntry {
             return .chats
         case .editedAppearance:
             return .messages
-        case .roundVideoMaxZoomMode:
+        case .roundVideoMaxZoomMode, .roundVideoCameraMode:
             return .camera
         case .doubleTapSeek:
             return .videos
@@ -1357,7 +1369,7 @@ private enum IOChatsEntry: ItemListNodeEntry {
         case let .toggle(_, row, _, _, _): index = row
         case .stickerSize, .gesturePreview, .doubleTapSeek: index = 1
         case .stickerPreview, .roundVideoMaxZoomMode, .editedAppearance: index = 2
-        case .stickerShape: index = 3
+        case .stickerShape, .roundVideoCameraMode: index = 3
         case let .gesture(gesture, _):
             switch gesture {
             case .doubleTapIncoming: index = 2
@@ -1418,6 +1430,8 @@ private enum IOChatsEntry: ItemListNodeEntry {
             let title = isRussian ? "Макс. зум в кружках" : strings.IO_Chats_RoundMaxZoom
             let label = mode == 0 ? (isRussian ? "До порога качества" : strings.IO_Chats_RoundZoomQuality) : (isRussian ? "Максимум камеры" : strings.IO_Chats_RoundZoomHardware)
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickRoundVideoMaxZoomMode(mode) })
+        case let .roundVideoCameraMode(mode):
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: strings.IO_Chats_RoundVideoCamera, label: mode.title(strings: strings), sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickRoundVideoCameraMode(mode) })
         case let .doubleTapSeek(seconds):
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: strings.IO_Chats_DoubleTapSeek, label: strings.IO_Chats_Seconds(String(seconds)).string, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickDoubleTapSeek(seconds) })
         }
@@ -1474,6 +1488,11 @@ func ioChatsSettingsController(context: AccountContext) -> ViewController {
                 (1, isRussian ? "Максимум камеры" : strings.IO_Chats_RoundZoomHardware)
             ]
             ioChatSettingsOptions(context: context, present: presentControllerImpl, title: title, choices: choices, selected: selected == 0 ? 0 : 1, setting: \.roundVideoMaxZoomMode)
+        },
+        pickRoundVideoCameraMode: { selected in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let choices = IORoundVideoCameraMode.allCases.map { ($0, $0.title(strings: strings)) }
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: strings.IO_Chats_RoundVideoCamera, choices: choices, selected: selected, setting: \.roundVideoCameraMode)
         },
         pickEditedAppearance: { useIcon in
             let strings = context.sharedContext.currentPresentationData.with { $0.strings }
@@ -1557,8 +1576,8 @@ func ioChatsSettingsController(context: AccountContext) -> ViewController {
             .header(.camera),
             toggle(.camera, 1, strings.IO_Chats_RoundFPS, \.roundVideo60Fps),
             .roundVideoMaxZoomMode(settings.roundVideoMaxZoomMode),
-            toggle(.camera, 3, strings.baseLanguageCode == "ru" ? "Спрашивать камеру каждый раз" : strings.IO_Chats_AskCamera, \.askRoundVideoCameraBeforeRecording),
-            .footer(.camera, strings.baseLanguageCode == "ru" ? "Перед записью кружка показывать окно выбора основной или фронтальной камеры." : strings.IO_Chats_CameraHelp),
+            .roundVideoCameraMode(settings.roundVideoCameraMode),
+            .footer(.camera, strings.IO_Chats_CameraHelp),
             .header(.photos),
             toggle(.photos, 1, strings.IO_Chats_PhotosHD, \.alwaysSendInHD),
             .header(.videos),

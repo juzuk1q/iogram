@@ -543,12 +543,8 @@ public final class ChatTextInputMediaRecordingButton: TGModernConversationInputM
             //print("\(CFAbsoluteTimeGetCurrent()) switch")
             modeTimeoutTimer.invalidate()
             self.modeTimeoutTimer = nil
-            if self.mode == .video && !self.fadeDisabled {
-                self.beginRecording()
-                self.updateLocked(true)
-                return
-            }
             self.switchMode()
+            return
         }
         self.endRecording(true)
     }

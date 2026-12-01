@@ -56,8 +56,9 @@
 "IO.Chats.RoundMaxZoom" = "Round Video Max Zoom";
 "IO.Chats.RoundZoomQuality" = "Quality Threshold";
 "IO.Chats.RoundZoomHardware" = "Hardware Maximum";
-"IO.Chats.AskCamera" = "Always Ask Which Camera";
-"IO.Chats.CameraHelp" = "Show the front or rear camera picker before recording a round video.";
+"IO.Chats.RoundVideoCamera" = "Camera in Video Messages";
+"IO.Chats.RoundVideoCameraAsk" = "Ask";
+"IO.Chats.CameraHelp" = "Choose which camera starts recording, or ask each time you hold to record a video message.";
 "IO.Chats.PhotosHD" = "Always Send Photos in HD";
 "IO.Chats.DoubleTapSeek" = "Double Tap Skip Time";
 "IO.Chats.Seconds" = "%@ seconds";
