@@ -23,6 +23,11 @@ jobs:
   build-ipa:
     runs-on: macos-15
     timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      build-number: ${{ steps.build-ipa.outputs.build-number }}
+      public-api: ${{ steps.build-config.outputs.public-api }}
     env:
       IOGRAM_BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'release_arm64' }}
 
@@ -54,6 +59,7 @@ jobs:
             bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
 
       - name: Prepare build configuration
+        id: build-config
         env:
           CUSTOM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           CUSTOM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -64,6 +70,7 @@ jobs:
           import json, os
           with open("build-config.json", "r") as f:
               cfg = json.load(f)
+          public_api = (str(cfg["api_id"]), cfg["api_hash"])
           if os.environ.get("CUSTOM_API_ID"):
               cfg["api_id"] = os.environ["CUSTOM_API_ID"]
           if os.environ.get("CUSTOM_API_HASH"):
@@ -72,6 +79,11 @@ jobs:
               cfg["bundle_id"] = os.environ["CUSTOM_BUNDLE_ID"]
           with open("build-config.json", "w") as f:
               json.dump(cfg, f, indent=2)
+          publishable = (str(cfg["api_id"]), cfg["api_hash"]) == public_api
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"public-api={str(publishable).lower()}\n")
+          if not publishable:
+              print("::warning::Custom Telegram API credentials are compiled into the IPA. Public release will be skipped.")
           PY
 
       - name: Refresh expired fake provisioning profiles
@@ -131,6 +143,7 @@ jobs:
           BUILD_NUMBER_OFFSET=$(cat build_number_offset 2>/dev/null || echo "0")
           BUILD_NUMBER=$(( ${GITHUB_RUN_NUMBER:-1} + BUILD_NUMBER_OFFSET ))
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "build-number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
 
           BAZEL_WORK_DIR="$RUNNER_TEMP/iogram-bazel"
           mkdir "$BAZEL_WORK_DIR"
@@ -231,3 +244,61 @@ jobs:
         with:
           path: ~/telegram-bazel-cache
           key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
+
+  publish-sidestore:
+    needs: build-ipa
+    if: ${{ needs.build-ipa.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/extera-ayu-ios' && needs.build-ipa.outputs.public-api == 'true' }}
+    runs-on: macos-15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.publish.outputs.version }}
+      url: ${{ steps.publish.outputs.url }}
+      changes: ${{ steps.publish.outputs.changes }}
+    env:
+      BUILD_NUMBER: ${{ needs.build-ipa.outputs.build-number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            .github/scripts
+            Telegram/Telegram-iOS/MaxIcon.alticon
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: iOGram-${{ env.BUILD_NUMBER }}
+          path: ${{ runner.temp }}/iogram-artifact
+
+      - name: Prepare and publish SideStore release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/publish-sidestore.py "$RUNNER_TEMP/iogram-artifact/iOGram.ipa"
+
+  notify-telegram:
+    needs: [build-ipa, publish-sidestore]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/extera-ayu-ios' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Notify Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          BUILD_RESULT: ${{ needs.build-ipa.result }}
+          BUILD_NUMBER: ${{ needs.build-ipa.outputs.build-number }}
+          RELEASE_RESULT: ${{ needs.publish-sidestore.result }}
+          RELEASE_VERSION: ${{ needs.publish-sidestore.outputs.version }}
+          RELEASE_URL: ${{ needs.publish-sidestore.outputs.url }}
+          RELEASE_CHANGES: ${{ needs.publish-sidestore.outputs.changes }}
+        run: python3 .github/scripts/notify-telegram.py
