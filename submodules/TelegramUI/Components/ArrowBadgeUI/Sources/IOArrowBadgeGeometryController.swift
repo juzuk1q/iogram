@@ -8,6 +8,7 @@ import QuartzCore
 import SceneKit
 import TelegramPresentationData
 import UIKit
+import SwiftSignalKit
 
 @MainActor
 public func makeIOArrowBadgeLabController(presentationData: PresentationData, badgeNumber: Int32?) -> ViewController {
@@ -328,7 +329,7 @@ final class IOArrowBadgeGeometryController: ViewController {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let textures = IOArrowBadgeStudioTextures.shared
-            DispatchQueue.main.async { [weak self] in
+            Queue.mainQueue().async { [weak self] in
                 self?.installStudioTextures(textures)
             }
         }
@@ -383,7 +384,7 @@ final class IOArrowBadgeGeometryController: ViewController {
         let font = UIFont(descriptor: descriptor, size: baseFont.pointSize)
         Self.engravingQueue.async { [weak self] in
             let texture = IOArrowBadgeEngraving.make(text: text, font: font)
-            DispatchQueue.main.async { [weak self] in
+            Queue.mainQueue().async { [weak self] in
                 guard let self else { return }
                 self.pendingEngravings.remove(text)
                 guard let texture else { return }
