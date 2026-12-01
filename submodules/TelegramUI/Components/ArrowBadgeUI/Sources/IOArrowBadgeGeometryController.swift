@@ -8,6 +8,7 @@ import Foundation
 import ModelIO
 import QuartzCore
 import SceneKit
+import SceneKit.ModelIO
 import TelegramPresentationData
 import UIKit
 
