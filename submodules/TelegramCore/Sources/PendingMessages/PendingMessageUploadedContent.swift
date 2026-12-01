@@ -257,11 +257,37 @@ func mediaContentToUpload(accountPeerId: PeerId, network: Network, postbox: Post
         if peerId.namespace == Namespaces.Peer.SecretChat, let resource = largest.resource as? SecretFileMediaResource {
             return .single(.content(PendingMessageUploadedContentAndReuploadInfo(content: .secretMedia(.inputEncryptedFile(.init(id: resource.fileId, accessHash: resource.accessHash)), resource.decryptedSize, resource.key), reuploadInfo: nil, cacheReferenceKey: nil)))
         }
-        if peerId.namespace != Namespaces.Peer.SecretChat, let reference = image.reference, case let .cloud(id, accessHash, maybeFileReference) = reference, let fileReference = maybeFileReference {
-            return .single(.content(PendingMessageUploadedContentAndReuploadInfo(content: .media(Api.InputMedia.inputMediaPhoto(.init(flags: 0, id: Api.InputPhoto.inputPhoto(.init(id: id, accessHash: accessHash, fileReference: Buffer(data: fileReference))), ttlSeconds: nil, video: nil)), text), reuploadInfo: nil, cacheReferenceKey: nil)))
-        } else {
-            return uploadedMediaImageContent(network: network, postbox: postbox, transformOutgoingMessageMedia: transformOutgoingMessageMedia, messageMediaPreuploadManager: messageMediaPreuploadManager, forceReupload: forceReupload, isGrouped: isGrouped, peerId: peerId, image: image, messageId: messageId, text: text, attributes: attributes, autoremoveMessageAttribute: autoremoveMessageAttribute, autoclearMessageAttribute: autoclearMessageAttribute, auxiliaryMethods: auxiliaryMethods)
+        if peerId.namespace != Namespaces.Peer.SecretChat, let reference = image.reference, case let .cloud(id, accessHash, fileReference) = reference {
+            let ttlSeconds = autoclearMessageAttribute?.timeout
+            var flags: Int32 = 0
+            if ttlSeconds != nil {
+                flags |= 1 << 0
+            }
+            if attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) {
+                flags |= 1 << 1
+            }
+            func result(fileReference: Data) -> PendingMessageUploadedContentResult {
+                let photo = Api.InputPhoto.inputPhoto(.init(id: id, accessHash: accessHash, fileReference: Buffer(data: fileReference)))
+                let input = Api.InputMedia.inputMediaPhoto(.init(flags: flags, id: photo, ttlSeconds: ttlSeconds, video: nil))
+                return .content(PendingMessageUploadedContentAndReuploadInfo(content: .media(input, text), reuploadInfo: nil, cacheReferenceKey: nil))
+            }
+            if !forceReupload, let fileReference, !fileReference.isEmpty {
+                return .single(result(fileReference: fileReference))
+            }
+            // A retry must refresh the reference rejected by the server, including for album items.
+            if let sourceReference = mediaReference ?? explicitPartialReference?.mediaReference(image) ?? image.partialReference?.mediaReference(image) {
+                let fetchInfo = TelegramCloudMediaResourceFetchInfo(reference: sourceReference.resourceReference(largest.resource), preferBackgroundReferenceRevalidation: false, continueInBackground: false)
+                return revalidateMediaResourceReference(accountPeerId: accountPeerId, postbox: postbox, network: network, revalidationContext: revalidationContext, info: fetchInfo, resource: largest.resource)
+                |> mapError { _ -> PendingMessageUploadError in .generic }
+                |> mapToSignal { validated -> Signal<PendingMessageUploadedContentResult, PendingMessageUploadError> in
+                    guard let resource = validated.updatedResource as? TelegramCloudMediaResourceWithFileReference, let fileReference = resource.fileReference, !fileReference.isEmpty else {
+                        return .fail(.generic)
+                    }
+                    return .single(result(fileReference: fileReference))
+                }
+            }
         }
+        return uploadedMediaImageContent(network: network, postbox: postbox, transformOutgoingMessageMedia: transformOutgoingMessageMedia, messageMediaPreuploadManager: messageMediaPreuploadManager, forceReupload: forceReupload, isGrouped: isGrouped, peerId: peerId, image: image, messageId: messageId, text: text, attributes: attributes, autoremoveMessageAttribute: autoremoveMessageAttribute, autoclearMessageAttribute: autoclearMessageAttribute, auxiliaryMethods: auxiliaryMethods)
     } else if let file = media as? TelegramMediaFile {
         if let resource = file.resource as? CloudDocumentMediaResource {
             if peerId.namespace == Namespaces.Peer.SecretChat {
@@ -274,26 +300,23 @@ func mediaContentToUpload(accountPeerId: PeerId, network: Network, postbox: Post
                 }
                 return uploadedMediaFileContent(network: network, postbox: postbox, auxiliaryMethods: auxiliaryMethods, transformOutgoingMessageMedia: transformOutgoingMessageMedia, messageMediaPreuploadManager: messageMediaPreuploadManager, forceReupload: true, isGrouped: isGrouped, isPaid: false, passFetchProgress: false, forceNoBigParts: false, peerId: peerId, messageId: messageId, text: text, attributes: attributes, autoremoveMessageAttribute: autoremoveMessageAttribute, autoclearMessageAttribute: autoclearMessageAttribute, file: file)
             } else {
-                if forceReupload {
+                if forceReupload || resource.fileReference?.isEmpty != false {
                     let finalMediaReference: Signal<AnyMediaReference, NoError>
                     if let mediaReference = mediaReference {
                         finalMediaReference = .single(mediaReference)
-                    } else if file.isSticker || file.isCustomEmoji {
-                        if let partialReference = file.partialReference {
-                            finalMediaReference = .single(partialReference.mediaReference(file))
-                        } else {
-                            finalMediaReference = postbox.transaction { transaction -> AnyMediaReference in
-                                if transaction.getOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, itemId: RecentMediaItemId(file.fileId).rawValue) != nil {
-                                    return .recentSticker(media: file)
-                                } else if transaction.getOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudSavedStickers, itemId: RecentMediaItemId(file.fileId).rawValue) != nil {
-                                    return .savedSticker(media: file)
-                                }
-                                
-                                return .standalone(media: file)
-                            }
-                        }
                     } else if let explicitPartialReference {
                         finalMediaReference = .single(explicitPartialReference.mediaReference(file))
+                    } else if let partialReference = file.partialReference {
+                        finalMediaReference = .single(partialReference.mediaReference(file))
+                    } else if file.isSticker || file.isCustomEmoji {
+                        finalMediaReference = postbox.transaction { transaction -> AnyMediaReference in
+                            if transaction.getOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, itemId: RecentMediaItemId(file.fileId).rawValue) != nil {
+                                return .recentSticker(media: file)
+                            } else if transaction.getOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudSavedStickers, itemId: RecentMediaItemId(file.fileId).rawValue) != nil {
+                                return .savedSticker(media: file)
+                            }
+                            return .standalone(media: file)
+                        }
                     } else {
                         finalMediaReference = .single(.savedGif(media: file))
                     }
@@ -305,7 +328,7 @@ func mediaContentToUpload(accountPeerId: PeerId, network: Network, postbox: Post
                             return .generic
                         }
                         |> mapToSignal { validatedResource -> Signal<PendingMessageUploadedContentResult, PendingMessageUploadError> in
-                            if let validatedResource = validatedResource.updatedResource as? TelegramCloudMediaResourceWithFileReference, let reference = validatedResource.fileReference {
+                            if let validatedResource = validatedResource.updatedResource as? TelegramCloudMediaResourceWithFileReference, let reference = validatedResource.fileReference, !reference.isEmpty {
                                 var flags: Int32 = 0
                                 
                                 var videoTimestamp: Int32?

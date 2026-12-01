@@ -658,7 +658,7 @@ public final class ChatTitleComponent: Component {
                 case .tap:
                     if let component = self.component, let badge = self.resolvedExteraBadge, let view = self.exteraBadge?.view,
                        !view.isHidden, view.bounds.contains(view.convert(location, from: recognizer.view)) {
-                        component.context.sharedContext.presentIOExteraBadge(context: component.context, badge: badge)
+                        component.context.sharedContext.presentIOExteraBadge(context: component.context, badge: badge, sourceView: view)
                     } else {
                         self.component?.tapped()
                     }
@@ -1421,8 +1421,8 @@ public final class ChatTitleComponent: Component {
             self.resolvedExteraBadge = titleExteraBadge
             if let titleExteraBadge {
                 self.accessibilityCustomActions = [UIAccessibilityCustomAction(name: titleExteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
-                    guard let self, let badge = self.resolvedExteraBadge, let context = self.component?.context else { return false }
-                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                    guard let self, let badge = self.resolvedExteraBadge, let context = self.component?.context, let sourceView = self.exteraBadge?.view else { return false }
+                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge, sourceView: sourceView)
                     return true
                 })]
             } else {
@@ -1443,7 +1443,7 @@ public final class ChatTitleComponent: Component {
                         context: component.context,
                         animationCache: component.context.animationCache,
                         animationRenderer: component.context.animationRenderer,
-                        content: .animation(content: .customEmoji(fileId: titleExteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: component.theme.list.mediaPlaceholderColor, themeColor: component.theme.list.itemAccentColor, loopMode: .forever),
+                        content: .ioExteraBadge(titleExteraBadge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: component.theme.list.mediaPlaceholderColor, accent: component.theme.list.itemAccentColor, dark: component.theme.overallDarkAppearance),
                         isVisibleForAnimations: true,
                         useSharedAnimation: true,
                         action: nil

@@ -49,9 +49,23 @@ public struct IOExteraBadgeProfile: Codable, Equatable, Sendable {
     public let number: Int32?
 }
 
-public enum IOExteraBadgeKind: Equatable, Sendable {
+public enum IOExteraBadgeKind: String, Codable, Sendable {
     case standard
     case arrow
+    case rosetteOfficial
+    case custom
+}
+
+public enum IOExteraBadgeSource: Equatable, Sendable {
+    case existingCatalog
+    case localDebug
+    case remoteJSON
+}
+
+public enum IOExteraBadgeAsset: Equatable, Sendable {
+    case arrow
+    case rosette
+    case telegramDocument(Int64)
 }
 
 public protocol IOExteraBadgeProvider: Sendable {
@@ -66,13 +80,15 @@ public struct IOExteraBadgeResolved: Equatable, Sendable {
     public let description: String?
     public let status: IOExteraProfileStatus
     public let number: Int32?
+    public let source: IOExteraBadgeSource
+    public let title: String?
     private let rawPeerId: Int64
 
     public var peerId: PeerId {
         return PeerId(self.rawPeerId)
     }
 
-    public init(peerId: PeerId, documentId: Int64, text: String?, status: IOExteraProfileStatus, number: Int32?, kind: IOExteraBadgeKind = .standard, colorRGB: UInt32? = nil, description: String? = nil) {
+    public init(peerId: PeerId, documentId: Int64, text: String?, status: IOExteraProfileStatus, number: Int32?, kind: IOExteraBadgeKind = .standard, colorRGB: UInt32? = nil, description: String? = nil, source: IOExteraBadgeSource = .existingCatalog, title: String? = nil) {
         self.rawPeerId = peerId.toInt64()
         self.documentId = documentId
         self.text = text
@@ -84,10 +100,26 @@ public struct IOExteraBadgeResolved: Equatable, Sendable {
         self.status = status
         self.number = number
         self.kind = kind
-        self.colorRGB = colorRGB ?? (kind == .arrow ? 0x55B5F8 : 0x697CE4)
+        self.source = source
+        self.title = title
+        self.colorRGB = colorRGB ?? (kind == .arrow || kind == .rosetteOfficial ? 0x55B5F8 : 0x697CE4)
+    }
+
+    public var asset: IOExteraBadgeAsset? {
+        switch self.kind {
+        case .arrow:
+            return .arrow
+        case .rosetteOfficial:
+            return .rosette
+        case .standard, .custom:
+            return self.documentId > 0 ? .telegramDocument(self.documentId) : nil
+        }
     }
 
     public var tooltipTitle: String {
+        if let title = self.title {
+            return title
+        }
         if self.kind == .arrow {
             return self.number.map { "Arrow Badge #\($0)" } ?? "Arrow Badge"
         }
@@ -138,6 +170,8 @@ public final class IOExteraBadges: IOExteraBadgeProvider, @unchecked Sendable {
     public static let devBadgeDocumentId: Int64 = 5359407509327085568
     public static let supporterBadgeDocumentId: Int64 = 5391059537102927631
     public static let trustedBadgeDocumentId: Int64 = 5452008215409629764
+    // The catalog shares the developer document between Private Beta and other profiles.
+    private static let privateBetaChannelId: Int64 = 3116497667
     private static let trustedChatIds: Set<Int64> = [2562664432]
 
     private static let baseUrl = "https://api.exteragram.app/api/v1"
@@ -240,13 +274,20 @@ public final class IOExteraBadges: IOExteraBadgeProvider, @unchecked Sendable {
         }
 
         if let badge = profile.badge, badge.documentId != 0 {
+            let kind: IOExteraBadgeKind
+            if peerId.namespace == Namespaces.Peer.CloudChannel, bareId == Self.privateBetaChannelId,
+               profile.status == .developer, badge.documentId == Self.devBadgeDocumentId {
+                kind = .rosetteOfficial
+            } else {
+                kind = badge.documentId == Self.supporterBadgeDocumentId ? .arrow : .standard
+            }
             return IOExteraBadgeResolved(
                 peerId: peerId,
                 documentId: badge.documentId,
                 text: badge.text,
                 status: profile.status,
                 number: profile.number,
-                kind: badge.documentId == Self.supporterBadgeDocumentId ? .arrow : .standard,
+                kind: kind,
                 description: badge.description
             )
         }

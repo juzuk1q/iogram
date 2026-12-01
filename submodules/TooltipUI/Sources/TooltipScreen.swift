@@ -123,6 +123,7 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
     private let arrowStyle: TooltipScreen.ArrowStyle
     private let icon: TooltipScreen.Icon?
     private let action: TooltipScreen.Action?
+    private let bodyAction: TooltipScreen.Action?
     var location: TooltipScreen.Location {
         didSet {
             if let layout = self.validLayout {
@@ -157,6 +158,7 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
     private var textBadgeBackgroundView: ComponentView<Empty>?
     private var closeButtonNode: HighlightableButtonNode?
     private var actionButtonNode: HighlightableButtonNode?
+    private var bodyButtonNode: HighlightableButtonNode?
     
     private var shimmerContainerView: UIView?
     private var shimmerView: ShimmerEffectForegroundView?
@@ -181,6 +183,7 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
         arrowStyle: TooltipScreen.ArrowStyle,
         icon: TooltipScreen.Icon? = nil,
         action: TooltipScreen.Action? = nil,
+        bodyAction: TooltipScreen.Action? = nil,
         location: TooltipScreen.Location,
         displayDuration: TooltipScreen.DisplayDuration,
         inset: CGFloat = 12.0,
@@ -195,6 +198,7 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
         self.arrowStyle = arrowStyle
         self.icon = icon
         self.action = action
+        self.bodyAction = bodyAction
         self.location = location
         self.displayDuration = displayDuration
         self.isShimmering = isShimmering
@@ -479,6 +483,19 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
         
         self.actionButtonNode?.addTarget(self, action: #selector(self.actionPressed), forControlEvents: .touchUpInside)
         self.closeButtonNode?.addTarget(self, action: #selector(self.closePressed), forControlEvents: .touchUpInside)
+        if let bodyAction {
+            let button = HighlightableButtonNode()
+            button.isAccessibilityElement = true
+            button.accessibilityLabel = bodyAction.title
+            button.accessibilityTraits = .button
+            button.addTarget(self, action: #selector(self.bodyPressed), forControlEvents: .touchUpInside)
+            self.containerNode.addSubnode(button)
+            self.bodyButtonNode = button
+        }
+    }
+
+    @objc private func bodyPressed() {
+        self.bodyAction?.action()
     }
         
     @objc private func actionPressed() {
@@ -810,6 +827,9 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
         }
         
         transition.updateFrame(node: self.containerNode, frame: backgroundFrame)
+        if let bodyButtonNode = self.bodyButtonNode {
+            transition.updateFrame(node: bodyButtonNode, frame: CGRect(origin: .zero, size: backgroundFrame.size))
+        }
         transition.updateFrame(node: self.backgroundContainerNode, frame: CGRect(origin: CGPoint(), size: backgroundFrame.size))
         transition.updateFrame(node: self.backgroundMaskNode, frame: CGRect(origin: CGPoint(), size: backgroundFrame.size).insetBy(dx: -10.0, dy: -10.0))
         transition.updateFrame(node: self.backgroundClipNode, frame: CGRect(origin: CGPoint(x: 10.0, y: 10.0), size: backgroundFrame.size))
@@ -1086,6 +1106,9 @@ private final class TooltipScreenNode: ViewControllerTracingNode {
                 if let actionButtonNode = self.actionButtonNode, let result = actionButtonNode.hitTest(self.convert(point, to: actionButtonNode), with: event) {
                     return result
                 }
+                if let bodyButtonNode = self.bodyButtonNode, let result = bodyButtonNode.hitTest(self.convert(point, to: bodyButtonNode), with: event) {
+                    return result
+                }
                 if !self.didRequestDismiss {
                     switch self.shouldDismissOnTouch(point, self.containerNode.frame) {
                     case .ignore:
@@ -1326,10 +1349,12 @@ public final class TooltipScreen: ViewController {
     
     public var willBecomeDismissed: ((TooltipScreen) -> Void)?
     public var becameDismissed: ((TooltipScreen) -> Void)?
+    public var bodyAction: TooltipScreen.Action?
     
     private var dismissTimer: Foundation.Timer?
     
     public var alwaysVisible = false
+    public var respectsReduceMotion = false
     
     public init(
         context: AccountContext? = nil,
@@ -1394,7 +1419,9 @@ public final class TooltipScreen: ViewController {
             return
         }
         
-        self.controllerNode.animateIn()
+        if !self.respectsReduceMotion || !UIAccessibility.isReduceMotionEnabled {
+            self.controllerNode.animateIn()
+        }
         self.resetDismissTimeout(duration: self.displayDuration)
     }
     
@@ -1434,7 +1461,12 @@ public final class TooltipScreen: ViewController {
     }
     
     override public func loadDisplayNode() {
-        self.displayNode = TooltipScreenNode(context: self.context, account: self.account, sharedContext: self.sharedContext, text: self.text, textBadge: self.textBadge, textAlignment: self.textAlignment, balancedTextLayout: self.balancedTextLayout, constrainWidth: self.constrainWidth, style: self.style, arrowStyle: self.arrowStyle, icon: self.icon, action: self.action, location: self.location, displayDuration: self.displayDuration, inset: self.inset, cornerRadius: self.cornerRadius, contentLayout: self.contentLayout, isShimmering: self.isShimmering, shouldDismissOnTouch: self.shouldDismissOnTouch, requestDismiss: { [weak self] in
+        let bodyAction = self.bodyAction.map { action in
+            TooltipScreen.Action(title: action.title, action: { [weak self] in
+                self?.activateBodyAction()
+            })
+        }
+        self.displayNode = TooltipScreenNode(context: self.context, account: self.account, sharedContext: self.sharedContext, text: self.text, textBadge: self.textBadge, textAlignment: self.textAlignment, balancedTextLayout: self.balancedTextLayout, constrainWidth: self.constrainWidth, style: self.style, arrowStyle: self.arrowStyle, icon: self.icon, action: self.action, bodyAction: bodyAction, location: self.location, displayDuration: self.displayDuration, inset: self.inset, cornerRadius: self.cornerRadius, contentLayout: self.contentLayout, isShimmering: self.isShimmering, shouldDismissOnTouch: self.shouldDismissOnTouch, requestDismiss: { [weak self] in
             guard let strongSelf = self else {
                 return
             }
@@ -1459,21 +1491,34 @@ public final class TooltipScreen: ViewController {
     public func addRelativeScrollingOffset(_ value: CGFloat, transition: ContainedViewLayoutTransition) {
         self.controllerNode.addRelativeScrollingOffset(value, transition: transition)
     }
+
+    public func activateBodyAction() {
+        guard let action = self.bodyAction else { return }
+        self.dismiss(inPlace: true, completion: action.action)
+    }
     
     public func dismiss(inPlace: Bool, completion: (() -> Void)? = nil) {
         if self.isDismissed {
             return
         }
         self.isDismissed = true
+        self.dismissTimer?.invalidate()
+        self.dismissTimer = nil
         self.willBecomeDismissed?(self)
-        self.controllerNode.animateOut(inPlace: inPlace, completion: { [weak self] in
+        let finish: () -> Void = { [weak self] in
             guard let strongSelf = self else {
                 return
             }
             let becameDismissed = strongSelf.becameDismissed
             strongSelf.presentingViewController?.dismiss(animated: false, completion: nil)
             becameDismissed?(strongSelf)
-        })
+            completion?()
+        }
+        if self.respectsReduceMotion && UIAccessibility.isReduceMotionEnabled {
+            finish()
+        } else {
+            self.controllerNode.animateOut(inPlace: inPlace, completion: finish)
+        }
     }
     
     override public func dismiss(completion: (() -> Void)? = nil) {

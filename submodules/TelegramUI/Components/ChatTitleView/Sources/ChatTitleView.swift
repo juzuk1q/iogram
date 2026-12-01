@@ -1027,10 +1027,10 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         
         let titleExteraBadgeContent: EmojiStatusComponent.Content
         if let titleExteraBadge = self.titleExteraBadge {
-            titleExteraBadgeContent = .animation(content: .customEmoji(fileId: titleExteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: self.theme.list.mediaPlaceholderColor, themeColor: self.theme.list.itemAccentColor, loopMode: .forever)
+            titleExteraBadgeContent = .ioExteraBadge(titleExteraBadge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: self.theme.list.mediaPlaceholderColor, accent: self.theme.list.itemAccentColor, dark: self.theme.overallDarkAppearance)
             self.accessibilityCustomActions = [UIAccessibilityCustomAction(name: titleExteraBadge.tooltipTitle, actionHandler: { [weak self] _ in
                 guard let self, let badge = self.titleExteraBadge else { return false }
-                self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge)
+                self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge, sourceView: self.titleExteraBadgeView)
                 return true
             })]
         } else {
@@ -1048,7 +1048,7 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
                 useSharedAnimation: true,
                 action: self.titleExteraBadge == nil ? nil : { [weak self] in
                     guard let self, let badge = self.titleExteraBadge else { return }
-                    self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge)
+                    self.context.sharedContext.presentIOExteraBadge(context: self.context, badge: badge, sourceView: self.titleExteraBadgeView)
                 }
             )),
             environment: {},

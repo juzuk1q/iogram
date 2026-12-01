@@ -47,7 +47,6 @@ public final class IOChannelFeedScreen: ViewController {
     private var availableReactions: AvailableReactions?
     private var hiddenMedia: [EngineMessage.Id: [EngineRawMedia]] = [:]
     private var hiddenMediaGeneration = 0
-    private var expandedPosts = Set<AnyHashable>()
     private var layout: ContainerViewLayout?
     private var pullArmed = false
     private var refreshGeneration = 0
@@ -233,7 +232,6 @@ public final class IOChannelFeedScreen: ViewController {
         self.feedObservation.set(nil)
         self.feedState = nil
         self.messages = [:]
-        self.expandedPosts = []
         self.lastPostCount = 0
         self.lastPostIdentity = nil
         self.needsInitialBottomPosition = true
@@ -375,24 +373,15 @@ public final class IOChannelFeedScreen: ViewController {
         }
         let entries = self.feedState?.entries ?? []
         var seen = Set<AnyHashable>()
-        var previousChannel: EnginePeer.Id?
         var items = entries.reversed().compactMap { entry -> CoreListComponentItem? in
             let identity = newsPostIdentity(entry)
             let messages = entry.messageIds.compactMap { self.messages[$0] }
             guard let first = messages.first, let channel = first.enginePeers[entry.peerId],
                   seen.insert(identity).inserted else { return nil }
-            let showsChannel = previousChannel != channel.id
-            previousChannel = channel.id
             return CoreListComponentItem(identity: identity, component: AnyComponent(IOChannelFeedPost(
                 context: self.context, presentation: self.presentation, background: self.wallpaper,
                 accountPeer: self.accountPeer, availableReactions: self.availableReactions,
-                channel: channel, messages: messages, showsChannel: showsChannel,
-                isExpanded: self.expandedPosts.contains(identity),
-                toggleExpanded: { [weak self] in
-                    guard let self else { return }
-                    if !self.expandedPosts.insert(identity).inserted { self.expandedPosts.remove(identity) }
-                    self.updateRows()
-                },
+                channel: channel, messages: messages,
                 openPost: { [weak self] in self?.openPost(peer: channel, id: first.id) },
                 openChannel: { [weak self] peer in self?.openPeer(peer) },
                 openReplies: { [weak self] id in self?.openReplies(id) },

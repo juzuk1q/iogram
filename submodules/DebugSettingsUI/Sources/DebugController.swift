@@ -693,6 +693,8 @@ private enum DebugControllerSection: Int32 {
 }
 
 private enum DebugControllerEntry: ItemListNodeEntry {
+    case ioArrowBadgeLab
+    case ioDiagnostics
     case testStickerImport(PresentationTheme)
     case logsHeader(PresentationTheme)
     case logsInfo(PresentationTheme)
@@ -786,7 +788,7 @@ private enum DebugControllerEntry: ItemListNodeEntry {
         switch self {
         case .testStickerImport:
             return DebugControllerSection.sticker.rawValue
-        case .logsHeader, .logsInfo, .sendLogs:
+        case .logsHeader, .logsInfo, .sendLogs, .ioArrowBadgeLab, .ioDiagnostics:
             return DebugControllerSection.logs.rawValue
         case .accounts:
             return DebugControllerSection.accounts.rawValue
@@ -817,6 +819,10 @@ private enum DebugControllerEntry: ItemListNodeEntry {
 
     var stableId: Int {
         switch self {
+        case .ioArrowBadgeLab:
+            return 200
+        case .ioDiagnostics:
+            return 201
         case .testStickerImport:
             return 0
         case .logsHeader:
@@ -1037,6 +1043,15 @@ private enum DebugControllerEntry: ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let arguments = arguments as! DebugControllerArguments
         switch self {
+        case .ioArrowBadgeLab:
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: presentationData.strings.IO_DebugDiagnostics_ArrowBadgeLab, label: "", sectionId: self.section, style: .blocks, action: {
+                guard let context = arguments.context else { return }
+                arguments.pushController(ioArrowBadgeLabController(context: context))
+            })
+        case .ioDiagnostics:
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: presentationData.strings.IO_DebugDiagnostics_Title, label: "", sectionId: self.section, style: .blocks, action: {
+                arguments.pushController(ioDebugDiagnosticsController(sharedContext: arguments.sharedContext))
+            })
         case .testStickerImport:
             return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: "Simulate Stickers Import", kind: .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: {
                 guard let context = arguments.context else {
@@ -2101,6 +2116,10 @@ private func debugControllerEntries(context: AccountContext?, sharedContext: Sha
     entries.append(.logsInfo(presentationData.theme))
 
     if isMainApp {
+        if context != nil {
+            entries.append(.ioArrowBadgeLab)
+        }
+        entries.append(.ioDiagnostics)
         entries.append(.accounts(presentationData.theme))
     }
 

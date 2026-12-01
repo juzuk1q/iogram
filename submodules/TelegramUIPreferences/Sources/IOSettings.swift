@@ -38,8 +38,6 @@ public struct IOSettings: Codable, Equatable {
     public var hideSideShareButton: Bool
     public var downloadSpeedBoost: Int32
     public var uploadSpeedBoost: Bool
-    public var avatarCornerRadiusPercent: Int32
-    public var singleCornerRadius: Bool
     public var showForwardCount: Bool
 
     // Chats & confirmations
@@ -128,8 +126,6 @@ public struct IOSettings: Codable, Equatable {
             hideSideShareButton: false,
             downloadSpeedBoost: 0,
             uploadSpeedBoost: false,
-            avatarCornerRadiusPercent: -1,
-            singleCornerRadius: false,
             showForwardCount: false,
             disableOpenLinkWarning: false,
             confirmSendingStickers: false,
@@ -211,8 +207,6 @@ public struct IOSettings: Codable, Equatable {
         hideSideShareButton: Bool = false,
         downloadSpeedBoost: Int32 = 0,
         uploadSpeedBoost: Bool = false,
-        avatarCornerRadiusPercent: Int32 = -1,
-        singleCornerRadius: Bool = false,
         showForwardCount: Bool = false,
         disableOpenLinkWarning: Bool,
         confirmSendingStickers: Bool,
@@ -291,8 +285,6 @@ public struct IOSettings: Codable, Equatable {
         self.hideSideShareButton = hideSideShareButton
         self.downloadSpeedBoost = downloadSpeedBoost
         self.uploadSpeedBoost = uploadSpeedBoost
-        self.avatarCornerRadiusPercent = avatarCornerRadiusPercent
-        self.singleCornerRadius = singleCornerRadius
         self.showForwardCount = showForwardCount
         self.disableOpenLinkWarning = disableOpenLinkWarning
         self.confirmSendingStickers = confirmSendingStickers
@@ -343,7 +335,7 @@ public struct IOSettings: Codable, Equatable {
         self.askRoundVideoCameraBeforeRecording = askRoundVideoCameraBeforeRecording
         self.roundVideoMaxZoomMode = roundVideoMaxZoomMode
         self.showContactsTab = showContactsTab
-        self.stickerShape = stickerShape
+        self.stickerShape = IOStickerShape(storedValue: stickerShape).rawValue
         self.showTranslateInMenu = showTranslateInMenu
         self.customTabBarItem = customTabBarItem
         self.showReplyInMenu = showReplyInMenu
@@ -376,8 +368,6 @@ public struct IOSettings: Codable, Equatable {
         self.hideSideShareButton = (try container.decodeIfPresent(Int32.self, forKey: "hideSideShareButton") ?? 0) != 0
         self.downloadSpeedBoost = try container.decodeIfPresent(Int32.self, forKey: "downloadSpeedBoost") ?? 0
         self.uploadSpeedBoost = (try container.decodeIfPresent(Int32.self, forKey: "uploadSpeedBoost") ?? 0) != 0
-        self.avatarCornerRadiusPercent = try container.decodeIfPresent(Int32.self, forKey: "avatarCornerRadiusPercent") ?? -1
-        self.singleCornerRadius = (try container.decodeIfPresent(Int32.self, forKey: "singleCornerRadius") ?? 0) != 0
         self.showForwardCount = (try container.decodeIfPresent(Int32.self, forKey: "showForwardCount") ?? 0) != 0
 
         self.disableOpenLinkWarning = (try container.decodeIfPresent(Int32.self, forKey: "disableOpenLinkWarning") ?? 0) != 0
@@ -432,7 +422,7 @@ public struct IOSettings: Codable, Equatable {
         self.askRoundVideoCameraBeforeRecording = (try container.decodeIfPresent(Int32.self, forKey: "askRoundVideoCameraBeforeRecording") ?? 0) != 0
         self.roundVideoMaxZoomMode = try container.decodeIfPresent(Int32.self, forKey: "roundVideoMaxZoomMode") ?? 1
         self.showContactsTab = (try container.decodeIfPresent(Int32.self, forKey: "showContactsTab") ?? 0) != 0
-        self.stickerShape = try container.decodeIfPresent(Int32.self, forKey: "stickerShape") ?? 0
+        self.stickerShape = IOStickerShape(storedValue: try container.decodeIfPresent(Int32.self, forKey: "stickerShape") ?? 0).rawValue
         self.showTranslateInMenu = (try container.decodeIfPresent(Int32.self, forKey: "showTranslateInMenu") ?? 1) != 0
         self.customTabBarItem = try container.decodeIfPresent(Int32.self, forKey: "customTabBarItem") ?? (self.showContactsTab ? 1 : 0)
         self.showReplyInMenu = (try container.decodeIfPresent(Int32.self, forKey: "showReplyInMenu") ?? 1) != 0
@@ -464,8 +454,6 @@ public struct IOSettings: Codable, Equatable {
         try container.encode((self.hideSideShareButton ? 1 : 0) as Int32, forKey: "hideSideShareButton")
         try container.encode(self.downloadSpeedBoost, forKey: "downloadSpeedBoost")
         try container.encode((self.uploadSpeedBoost ? 1 : 0) as Int32, forKey: "uploadSpeedBoost")
-        try container.encode(self.avatarCornerRadiusPercent, forKey: "avatarCornerRadiusPercent")
-        try container.encode((self.singleCornerRadius ? 1 : 0) as Int32, forKey: "singleCornerRadius")
         try container.encode((self.showForwardCount ? 1 : 0) as Int32, forKey: "showForwardCount")
 
         try container.encode((self.disableOpenLinkWarning ? 1 : 0) as Int32, forKey: "disableOpenLinkWarning")
@@ -562,8 +550,6 @@ public struct IOSettings: Codable, Equatable {
             hidePhoneNumber: settings.hidePhoneNumber,
             downloadSpeedBoost: settings.downloadSpeedBoost,
             uploadSpeedBoost: settings.uploadSpeedBoost,
-            avatarCornerRadiusPercent: settings.avatarCornerRadiusPercent,
-            singleCornerRadius: settings.singleCornerRadius,
             showForwardCount: settings.showForwardCount,
             stickerSizePercent: settings.stickerSizePercent,
             hideKeyboardOnScroll: settings.hideKeyboardOnScroll,
@@ -620,8 +606,6 @@ public struct IOSettings: Codable, Equatable {
             "hideSideShareButton": self.hideSideShareButton,
             "downloadSpeedBoost": self.downloadSpeedBoost,
             "uploadSpeedBoost": self.uploadSpeedBoost,
-            "avatarCornerRadiusPercent": self.avatarCornerRadiusPercent,
-            "singleCornerRadius": self.singleCornerRadius,
             "showForwardCount": self.showForwardCount,
             "disableOpenLinkWarning": self.disableOpenLinkWarning,
             "confirmSendingStickers": self.confirmSendingStickers,
@@ -750,8 +734,6 @@ public struct IOSettings: Codable, Equatable {
         if let v = boolValue(["hideSideShareButton", "hideFastShare"]) { updated.hideSideShareButton = v; count += 1 }
         if let v = intValue(["downloadSpeedBoost"]) { updated.downloadSpeedBoost = max(0, min(2, v)); count += 1 }
         if let v = boolValue(["uploadSpeedBoost"]) { updated.uploadSpeedBoost = v; count += 1 }
-        if let v = intValue(["avatarCornerRadiusPercent"]) { updated.avatarCornerRadiusPercent = max(-1, min(50, v)); count += 1 }
-        if let v = boolValue(["singleCornerRadius"]) { updated.singleCornerRadius = v; count += 1 }
         if let v = boolValue(["showForwardCount"]) { updated.showForwardCount = v; count += 1 }
         if let v = boolValue(["disableOpenLinkWarning"]) { updated.disableOpenLinkWarning = v; count += 1 }
         if let v = boolValue(["confirmSendingStickers"]) { updated.confirmSendingStickers = v; count += 1 }
@@ -804,7 +786,7 @@ public struct IOSettings: Codable, Equatable {
         if let v = boolValue(["askRoundVideoCameraBeforeRecording"]) { updated.askRoundVideoCameraBeforeRecording = v; count += 1 }
         if let v = intValue(["roundVideoMaxZoomMode"]) { updated.roundVideoMaxZoomMode = v; count += 1 }
         if let v = boolValue(["showContactsTab"]) { updated.showContactsTab = v; count += 1 }
-        if let v = intValue(["stickerShape"]) { updated.stickerShape = v; count += 1 }
+        if let v = intValue(["stickerShape"]) { updated.stickerShape = IOStickerShape(storedValue: v).rawValue; count += 1 }
         if let v = boolValue(["showTranslateInMenu"]) { updated.showTranslateInMenu = v; count += 1 }
         if let v = intValue(["customTabBarItem"]) { updated.customTabBarItem = v; count += 1 }
         if let v = boolValue(["showReplyInMenu"]) { updated.showReplyInMenu = v; count += 1 }

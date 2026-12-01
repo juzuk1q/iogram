@@ -721,6 +721,45 @@ private func forwardedMessageToBeReuploaded(transaction: Transaction, id: Messag
     }
 }
 
+func forwardedMessageCopy(source: Message, threadId: Int64?, grouping: EnqueueMessageGrouping, attributes: [MessageAttribute], replyTo: EngineMessageReplySubject?, correlationId: Int64?, albumKeys: inout [Int64: Int64]) -> EnqueueMessage {
+    let media = source.media.first
+    let mediaReference = media.map { media -> AnyMediaReference in
+        let reference = MessageReference(source)
+        if source.id.peerId.namespace == Namespaces.Peer.SecretChat || reference.id == nil {
+            return .standalone(media: media)
+        }
+        return .message(message: reference, media: media)
+    }
+    let hidesCaption: Bool
+    if let media, media is TelegramMediaImage || media is TelegramMediaFile {
+        hidesCaption = attributes.contains(where: { ($0 as? ForwardOptionsMessageAttribute)?.hideCaptions == true })
+    } else {
+        hidesCaption = false
+    }
+    return .message(
+        text: hidesCaption ? "" : source.text,
+        attributes: forwardCopyRequestedAttributes(sourceAttributes: source.attributes, forwardAttributes: attributes, hidesCaption: hidesCaption),
+        inlineStickers: [:],
+        mediaReference: mediaReference,
+        threadId: threadId,
+        replyToMessageId: replyTo,
+        replyToStoryId: nil,
+        localGroupingKey: forwardGroupingKey(grouping: grouping, sourceGroupingKey: source.groupingKey, generatedKeys: &albumKeys),
+        correlationId: correlationId,
+        bubbleUpEmojiOrStickersets: []
+    )
+}
+
+private func copyProtectedForwardIfEnabled(transaction: Transaction, message: EnqueueMessage, albumKeys: inout [Int64: Int64]) -> EnqueueMessage {
+    guard IOCoreConfig.current.bypassCopyProtection,
+          case let .forward(source, threadId, grouping, attributes, correlationId) = message,
+          let sourceMessage = transaction.getMessage(source),
+          sourceMessage.flags.contains(.CopyProtected) || sourceMessage.peers[sourceMessage.id.peerId]?.isCopyProtectionEnabled == true else {
+        return message
+    }
+    return forwardedMessageCopy(source: sourceMessage, threadId: threadId, grouping: grouping, attributes: attributes, replyTo: nil, correlationId: correlationId, albumKeys: &albumKeys)
+}
+
 private func opportunisticallyTransformOutgoingMedia(network: Network, postbox: Postbox, transformOutgoingMessageMedia: TransformOutgoingMessageMedia, messages: [EnqueueMessage], userInteractive: Bool) -> Signal<[(Bool, EnqueueMessage)], NoError> {
     var hasMedia = false
     loop: for message in messages {
@@ -772,32 +811,11 @@ public func enqueueMessages(account: Account, peerId: PeerId, messages: [Enqueue
             var ephemeralMessageIds: [MessageId] = []
             var normalMessages: [(Bool, EnqueueMessage)] = []
             var normalMessageIndices: [Int] = []
+            var copyAlbumKeys: [Int64: Int64] = [:]
 
             for i in 0 ..< messages.count {
                 let (transformedMedia, rawMessage) = messages[i]
-                var message = rawMessage
-                if IOCoreConfig.current.bypassCopyProtection, case let .forward(source, threadId, _, _, correlationId) = rawMessage {
-                    if let sourceMessage = transaction.getMessage(source) {
-                        let hasCopyProtection = sourceMessage.flags.contains(.CopyProtected) || (sourceMessage.peers[sourceMessage.id.peerId]?.isCopyProtectionEnabled ?? false)
-                        if hasCopyProtection {
-                            let entitiesAttr = sourceMessage.attributes.first(where: { $0 is TextEntitiesMessageAttribute })
-                            let copyAttributes: [MessageAttribute] = entitiesAttr.map { [$0] } ?? []
-                            let mediaRef = sourceMessage.media.first.map { AnyMediaReference.message(message: MessageReference(sourceMessage), media: $0) }
-                            message = .message(
-                                text: sourceMessage.text,
-                                attributes: copyAttributes,
-                                inlineStickers: [:],
-                                mediaReference: mediaRef,
-                                threadId: threadId,
-                                replyToMessageId: nil,
-                                replyToStoryId: nil,
-                                localGroupingKey: sourceMessage.groupingKey,
-                                correlationId: correlationId,
-                                bubbleUpEmojiOrStickersets: []
-                            )
-                        }
-                    }
-                }
+                let message = copyProtectedForwardIfEnabled(transaction: transaction, message: rawMessage, albumKeys: &copyAlbumKeys)
                 if let botPeerId = ephemeralBotPeerIdForEnqueuedMessage(transaction: transaction, accountPeerId: account.peerId, message: message) {
                     if let messageId = enqueueEphemeralOutgoingMessage(transaction: transaction, account: account, peerId: peerId, transformedMedia: transformedMedia, message: message, botPeerId: botPeerId) {
                         resultIds[i] = messageId
@@ -839,31 +857,10 @@ public func enqueueWelcomeMessages(account: Account, peerId: PeerId, messages: [
         return account.postbox.transaction { transaction -> ([MessageId?], [MessageId]) in
             var resultIds = Array<MessageId?>(repeating: nil, count: messages.count)
             var pendingMessageIds: [MessageId] = []
+            var copyAlbumKeys: [Int64: Int64] = [:]
             for i in 0 ..< messages.count {
                 let (transformedMedia, rawMessage) = messages[i]
-                var message = rawMessage
-                if IOCoreConfig.current.bypassCopyProtection, case let .forward(source, threadId, _, _, correlationId) = rawMessage {
-                    if let sourceMessage = transaction.getMessage(source) {
-                        let hasCopyProtection = sourceMessage.flags.contains(.CopyProtected) || (sourceMessage.peers[sourceMessage.id.peerId]?.isCopyProtectionEnabled ?? false)
-                        if hasCopyProtection {
-                            let entitiesAttr = sourceMessage.attributes.first(where: { $0 is TextEntitiesMessageAttribute })
-                            let copyAttributes: [MessageAttribute] = entitiesAttr.map { [$0] } ?? []
-                            let mediaRef = sourceMessage.media.first.map { AnyMediaReference.message(message: MessageReference(sourceMessage), media: $0) }
-                            message = .message(
-                                text: sourceMessage.text,
-                                attributes: copyAttributes,
-                                inlineStickers: [:],
-                                mediaReference: mediaRef,
-                                threadId: threadId,
-                                replyToMessageId: nil,
-                                replyToStoryId: nil,
-                                localGroupingKey: sourceMessage.groupingKey,
-                                correlationId: correlationId,
-                                bubbleUpEmojiOrStickersets: []
-                            )
-                        }
-                    }
-                }
+                let message = copyProtectedForwardIfEnabled(transaction: transaction, message: rawMessage, albumKeys: &copyAlbumKeys)
                 if let messageId = enqueueEphemeralOutgoingMessage(transaction: transaction, account: account, peerId: peerId, transformedMedia: transformedMedia, message: message, botPeerId: peerId, isWelcomeTemplate: true) {
                     resultIds[i] = messageId
                     pendingMessageIds.append(messageId)
@@ -1008,21 +1005,13 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
                         updatedMessages.append((true, .forward(source: replyToMessageId.messageId, threadId: threadId, grouping: .none, attributes: attributes, correlationId: nil)))
                     }
                 }
-            case let .forward(sourceId, threadId, grouping, forwardAttributes, _):
+            case let .forward(sourceId, threadId, grouping, forwardAttributes, correlationId):
                 if let sourceMessage = forwardedMessageToBeReuploaded(transaction: transaction, id: sourceId) {
-                    var mediaReference: AnyMediaReference?
-                    if sourceMessage.id.peerId.namespace == Namespaces.Peer.SecretChat {
-                        if let media = sourceMessage.media.first {
-                            mediaReference = .standalone(media: media)
-                        }
+                    let replyTo = threadId.map { threadId in
+                        EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId)), quote: nil, innerSubject: nil)
                     }
-                    var text = sourceMessage.text
-                    var hidesCaption = false
-                    if let media = mediaReference?.media, media is TelegramMediaImage || media is TelegramMediaFile, forwardAttributes.contains(where: { ($0 as? ForwardOptionsMessageAttribute)?.hideCaptions == true }) {
-                        text = ""
-                        hidesCaption = true
-                    }
-                    updatedMessages.append((transformedMedia, .message(text: text, attributes: forwardCopyRequestedAttributes(sourceAttributes: sourceMessage.attributes, forwardAttributes: forwardAttributes, hidesCaption: hidesCaption), inlineStickers: [:], mediaReference: mediaReference, threadId: threadId, replyToMessageId: threadId.flatMap { EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: $0)), quote: nil, innerSubject: nil) }, replyToStoryId: nil, localGroupingKey: forwardGroupingKey(grouping: grouping, sourceGroupingKey: sourceMessage.groupingKey, generatedKeys: &localGroupingKeyBySourceKey), correlationId: nil, bubbleUpEmojiOrStickersets: [])))
+                    let copy = forwardedMessageCopy(source: sourceMessage, threadId: threadId, grouping: grouping, attributes: forwardAttributes, replyTo: replyTo, correlationId: correlationId, albumKeys: &localGroupingKeyBySourceKey)
+                    updatedMessages.append((transformedMedia, copy))
                     continue outer
                 }
         }

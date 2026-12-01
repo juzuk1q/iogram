@@ -2272,25 +2272,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 }))
             }
             
-            let presentExteraBadge: (IOExteraBadgeResolved) -> Void = { [weak self] badge in
+            self.headerNode.displayExteraBadgeInfo = { [weak self] sourceView, badge in
                 guard let strongSelf = self else {
                     return
                 }
-                let peerTitle = strongSelf.data?.peer?.displayTitle(strings: strongSelf.presentationData.strings, displayOrder: strongSelf.presentationData.nameDisplayOrder) ?? ""
-                let sheet = IOExteraBadgeSheetController(
-                    context: strongSelf.context,
-                    peerTitle: peerTitle,
-                    badge: badge,
-                    isSelf: strongSelf.isMyProfile,
-                    presentationData: strongSelf.presentationData
-                )
-                strongSelf.controller?.present(sheet, in: .window(.root))
+                strongSelf.context.sharedContext.presentIOExteraBadge(context: strongSelf.context, badge: badge, sourceView: sourceView)
             }
             
-            self.headerNode.displayExteraBadgeInfo = { _, badge in
-                presentExteraBadge(badge)
-            }
-
             var previousTimestamp: Double?
             self.headerNode.displayPremiumIntro = { [weak self] sourceView, _, _, _ in
                 guard let strongSelf = self else {
@@ -2363,25 +2351,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             
             screenData = peerInfoScreenData(context: context, peerId: peerId, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat, isSettings: self.isSettings, isMyProfile: self.isMyProfile, hintGroupInCommon: hintGroupInCommon, existingRequestsContext: requestsContext, existingProfileGiftsContext: profileGiftsContext, existingProfileGiftsCollectionsContext: nil, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic, privacySettings: self.privacySettings.get(), forceHasGifts: initialPaneKey == .gifts, switchToUpgradableGifts: switchToUpgradableGifts, hidesSavedMessagesChats: controller.hidesSavedMessagesChats)
                        
-            let presentExteraBadge: (IOExteraBadgeResolved) -> Void = { [weak self] badge in
+            self.headerNode.displayExteraBadgeInfo = { [weak self] sourceView, badge in
                 guard let strongSelf = self else {
                     return
                 }
-                let peerTitle = strongSelf.data?.peer?.displayTitle(strings: strongSelf.presentationData.strings, displayOrder: strongSelf.presentationData.nameDisplayOrder) ?? ""
-                let sheet = IOExteraBadgeSheetController(
-                    context: strongSelf.context,
-                    peerTitle: peerTitle,
-                    badge: badge,
-                    isSelf: strongSelf.isMyProfile,
-                    presentationData: strongSelf.presentationData
-                )
-                strongSelf.controller?.present(sheet, in: .window(.root))
+                strongSelf.context.sharedContext.presentIOExteraBadge(context: strongSelf.context, badge: badge, sourceView: sourceView)
             }
             
-            self.headerNode.displayExteraBadgeInfo = { _, badge in
-                presentExteraBadge(badge)
-            }
-
             var previousTimestamp: Double?
             self.headerNode.displayPremiumIntro = { [weak self] sourceView, peerStatus, emojiStatusFileAndPack, white in
                 guard let strongSelf = self, let peer = strongSelf.data?.peer else {

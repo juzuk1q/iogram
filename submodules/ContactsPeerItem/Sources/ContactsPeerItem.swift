@@ -923,7 +923,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                     }
                     if let badge = peer.ioExteraBadge {
                         resolvedExteraBadge = badge
-                        exteraBadge = .animation(content: .customEmoji(fileId: badge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
+                        exteraBadge = .ioExteraBadge(badge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, accent: item.presentationData.theme.list.itemAccentColor, dark: item.presentationData.theme.overallDarkAppearance)
                     }
                 }
             case .deviceContact:
@@ -1793,8 +1793,8 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                                     isVisibleForAnimations: strongSelf.visibilityStatus,
                                     useSharedAnimation: true,
                                     action: item.selection != .none || item.editing.editing ? nil : { [weak strongSelf, context = item.context] in
-                                        guard let badge = strongSelf?.displayedExteraBadge else { return }
-                                        context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                                        guard let badge = strongSelf?.displayedExteraBadge, let sourceView = strongSelf?.exteraBadgeView else { return }
+                                        context.sharedContext.presentIOExteraBadge(context: context, badge: badge, sourceView: sourceView)
                                     },
                                     emojiFileUpdated: nil,
                                     tag: item.selection != .none || item.editing.editing ? nil : item.context

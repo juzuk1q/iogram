@@ -1253,8 +1253,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             let badgeContent: EmojiStatusComponent.Content
             let expandedBadgeContent: EmojiStatusComponent.Content
             if let exteraBadge {
-                badgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 80.0, height: 80.0), placeholderColor: presentationData.theme.list.mediaPlaceholderColor, themeColor: navigationContentsAccentColor, loopMode: .forever)
-                expandedBadgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 80.0, height: 80.0), placeholderColor: navigationContentsAccentColor, themeColor: navigationContentsAccentColor, loopMode: .forever)
+                badgeContent = .ioExteraBadge(exteraBadge, animationSize: CGSize(width: 80.0, height: 80.0), placeholderColor: presentationData.theme.list.mediaPlaceholderColor, accent: navigationContentsAccentColor, dark: presentationData.theme.overallDarkAppearance)
+                expandedBadgeContent = .ioExteraBadge(exteraBadge, animationSize: CGSize(width: 80.0, height: 80.0), placeholderColor: navigationContentsAccentColor, accent: navigationContentsAccentColor, dark: presentationData.theme.overallDarkAppearance)
             } else {
                 badgeContent = .none
                 expandedBadgeContent = .none

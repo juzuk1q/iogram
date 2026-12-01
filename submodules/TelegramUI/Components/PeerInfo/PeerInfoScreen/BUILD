@@ -24,6 +24,7 @@ swift_library(
         "//submodules/AsyncDisplayKit",
         "//submodules/TelegramUI/Components/AvatarEditorScreen",
         "//submodules/AvatarNode",
+        "//submodules/UIKitRuntimeUtils",
         "//submodules/TelegramUI/Components/Stories/AvatarStoryIndicatorComponent",
         "//submodules/AvatarVideoNode",
         "//submodules/CalendarMessageScreen",

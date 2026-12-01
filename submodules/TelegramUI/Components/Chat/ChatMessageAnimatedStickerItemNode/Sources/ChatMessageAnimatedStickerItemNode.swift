@@ -114,6 +114,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
     public let contextSourceNode: ContextExtractedContentContainingNode
     private let containerNode: ContextControllerSourceNode
     public let imageNode: TransformImageNode
+    private var stickerShapeBackgroundNode: ASDisplayNode?
     private var enableSynchronousImageApply: Bool = false
     private var backgroundNode: WallpaperBubbleBackgroundNode?
     public private(set) var placeholderNode: StickerShimmerEffectNode
@@ -1785,27 +1786,6 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
                     }
                     
                     animation.animator.updateFrame(layer: strongSelf.imageNode.layer, frame: updatedContentFrame, completion: nil)
-                    do {
-                        let stickerShape = IOCoreConfig.current.stickerShape
-                        if stickerShape == 1 {
-                            strongSelf.imageNode.clipsToBounds = true
-                            strongSelf.imageNode.cornerRadius = 0.0
-                            strongSelf.imageNode.backgroundColor = nil
-                        } else if stickerShape == 2 {
-                            strongSelf.imageNode.clipsToBounds = true
-                            strongSelf.imageNode.cornerRadius = 18.0
-                            strongSelf.imageNode.backgroundColor = nil
-                        } else if stickerShape == 3 {
-                            strongSelf.imageNode.clipsToBounds = true
-                            strongSelf.imageNode.cornerRadius = 16.0
-                            let bubbleColors = incoming ? item.presentationData.theme.theme.chat.message.incoming.bubble.withoutWallpaper : item.presentationData.theme.theme.chat.message.outgoing.bubble.withoutWallpaper
-                            strongSelf.imageNode.backgroundColor = bubbleColors.fill.first
-                        } else {
-                            strongSelf.imageNode.clipsToBounds = false
-                            strongSelf.imageNode.cornerRadius = 0.0
-                            strongSelf.imageNode.backgroundColor = nil
-                        }
-                    }
                     
                     strongSelf.contextSourceNode.contentRect = contextContentFrame
                     strongSelf.containerNode.targetNodeForActivationProgressContentRect = strongSelf.contextSourceNode.contentRect
@@ -1813,6 +1793,34 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
                     var animationNodeFrame = updatedContentFrame.insetBy(dx: imageInset, dy: imageInset)
                     if let telegramFile, telegramFile.isPremiumSticker {
                         animationNodeFrame = animationNodeFrame.offsetBy(dx: 0.0, dy: 20.0)
+                    }
+                    let stickerShape = telegramFile == nil ? IOStickerShape.default : IOStickerShape(storedValue: IOCoreConfig.current.stickerShape)
+                    let stickerStyle = stickerShape.containerStyle(
+                        theme: item.presentationData.theme.theme,
+                        incoming: incoming,
+                        hasWallpaper: item.presentationData.theme.wallpaper != .color(0xffffff),
+                        messageCornerRadius: item.presentationData.chatBubbleCorners.mainRadius
+                    )
+                    strongSelf.imageNode.clipsToBounds = stickerStyle.fill != nil
+                    strongSelf.imageNode.cornerRadius = stickerStyle.cornerRadius
+                    strongSelf.animationNode?.clipsToBounds = stickerStyle.fill != nil
+                    strongSelf.animationNode?.cornerRadius = stickerStyle.cornerRadius
+                    if let fill = stickerStyle.fill {
+                        let backgroundNode: ASDisplayNode
+                        if let current = strongSelf.stickerShapeBackgroundNode {
+                            backgroundNode = current
+                        } else {
+                            backgroundNode = ASDisplayNode()
+                            backgroundNode.isLayerBacked = true
+                            strongSelf.contextSourceNode.contentNode.insertSubnode(backgroundNode, belowSubnode: strongSelf.imageNode)
+                            strongSelf.stickerShapeBackgroundNode = backgroundNode
+                        }
+                        backgroundNode.backgroundColor = fill
+                        backgroundNode.cornerRadius = stickerStyle.cornerRadius
+                        animation.animator.updateFrame(layer: backgroundNode.layer, frame: animationNodeFrame, completion: nil)
+                    } else if let backgroundNode = strongSelf.stickerShapeBackgroundNode {
+                        backgroundNode.removeFromSupernode()
+                        strongSelf.stickerShapeBackgroundNode = nil
                     }
                     
                     var file: TelegramMediaFile?

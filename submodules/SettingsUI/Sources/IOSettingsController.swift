@@ -3,6 +3,7 @@ import ObjectiveC
 import UIKit
 import UIKitRuntimeUtils
 import UniformTypeIdentifiers
+import AsyncDisplayKit
 import Display
 import SwiftSignalKit
 import TelegramCore
@@ -57,16 +58,23 @@ private func ioPresentOptionsSheet(
     context: AccountContext,
     present: ((ViewController) -> Void)?,
     title: String,
+    selectedIndex: Int? = nil,
     options: [(String, () -> Void)]
 ) {
     let presentationData = context.sharedContext.currentPresentationData.with { $0 }
     let controller = ActionSheetController(presentationData: presentationData)
     var actionItems: [ActionSheetItem] = [ActionSheetTextItem(title: title)]
-    for (label, handler) in options {
-        actionItems.append(ActionSheetButtonItem(title: label, color: .accent, action: { [weak controller] in
+    for (index, option) in options.enumerated() {
+        let (label, handler) = option
+        let select = { [weak controller] in
             controller?.dismissAnimated()
             handler()
-        }))
+        }
+        if let selectedIndex {
+            actionItems.append(ActionSheetCheckboxItem(title: label, label: "", value: index == selectedIndex, style: .alignRight, action: { _ in select() }))
+        } else {
+            actionItems.append(ActionSheetButtonItem(title: label, color: .accent, action: select))
+        }
     }
     controller.setItemGroups([
         ActionSheetItemGroup(items: actionItems),
@@ -79,18 +87,35 @@ private func ioPresentOptionsSheet(
     present?(controller)
 }
 
-func ioPresentWsProxyDiagnostics(context: AccountContext, present: (ViewController) -> Void) {
+func ioPresentWsProxyDiagnostics(context: AccountContext, present: @escaping (ViewController) -> Void) {
+    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+    let isRu = presentationData.strings.baseLanguageCode == "ru"
+    var options: [(String, () -> Void)] = []
+    for dc in [1, 2, 3, 4, 5, 203] {
+        for isMedia in [false, true] {
+            let label = "DC\(dc)" + (isMedia ? " · Media" : "")
+            options.append((label, {
+                ioRunWsProxyDiagnostics(context: context, datacenterId: dc, isMedia: isMedia, present: present)
+            }))
+        }
+    }
+    ioPresentOptionsSheet(context: context, present: present, title: isRu ? "Выберите дата-центр" : "Choose a data center", options: options)
+}
+
+private func ioRunWsProxyDiagnostics(context: AccountContext, datacenterId: Int, isMedia: Bool, present: (ViewController) -> Void) {
     let presentationData = context.sharedContext.currentPresentationData.with { $0 }
     let isRu = presentationData.strings.baseLanguageCode == "ru"
     let contentNode = IOWsProxyDiagnosticsAlertContentNode(
         theme: AlertControllerTheme(presentationData: presentationData),
-        isRu: isRu
+        isRu: isRu,
+        datacenterId: datacenterId,
+        isMedia: isMedia
     )
     let alert = AlertController(
         theme: AlertControllerTheme(presentationData: presentationData),
         contentNode: contentNode
     )
-    let disposable = IOWsProxyDiagnostics.runDc2Diagnostics { [weak contentNode] results, finished in
+    let disposable = IOWsProxyDiagnostics.runDiagnostics(datacenterId: datacenterId, isMedia: isMedia) { [weak contentNode] results, finished in
         contentNode?.updateResults(results, finished: finished)
     }
     contentNode.onClose = { [weak alert] in
@@ -222,7 +247,7 @@ private enum IOMainHubEntry: ItemListNodeEntry {
                 arguments.openAppearance()
             })
         case .chatsCategory:
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.groups, title: "Chats", label: "", sectionId: self.section, style: .blocks, action: {
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.groups, title: presentationData.strings.IO_Chats_Title, label: "", sectionId: self.section, style: .blocks, action: {
                 arguments.openChats()
             })
         case .ghostCategory:
@@ -396,12 +421,13 @@ private final class IOWsProxyDiagnosticsAlertContentNode: AlertContentNode {
 
     var onClose: (() -> Void)?
 
-    init(theme: AlertControllerTheme, isRu: Bool) {
+    init(theme: AlertControllerTheme, isRu: Bool, datacenterId: Int, isMedia: Bool) {
         self.theme = theme
         self.isRu = isRu
         super.init()
 
-        self.titleLabel.text = isRu ? "Маршруты WS-прокси (DC2)" : "WS Proxy Routes (DC2)"
+        let dcLabel = "DC\(datacenterId)" + (isMedia ? " · Media" : "")
+        self.titleLabel.text = isRu ? "Маршруты WS-прокси (\(dcLabel))" : "WS Proxy Routes (\(dcLabel))"
         self.titleLabel.font = UIFont.systemFont(ofSize: theme.baseFontSize, weight: .semibold)
         self.titleLabel.textAlignment = .center
         self.titleLabel.numberOfLines = 2
@@ -493,10 +519,12 @@ private final class IOWsProxyDiagnosticsAlertContentNode: AlertContentNode {
                 switch item.status {
                 case .ok:
                     icon = "OK"
-                    statusText = "TCP / WebSocket ready"
+                    statusText = "MTProto resPQ OK"
                 case let .timeout(detail):
                     icon = "ERR"
-                    if let detail, !detail.isEmpty {
+                    if detail == "WS ready, MTProto no resPQ" {
+                        statusText = isRu ? "WS работает, MTProto не отвечает" : "WS ready, MTProto not responding"
+                    } else if let detail, !detail.isEmpty {
                         statusText = "timeout (\(detail))"
                     } else {
                         statusText = "timeout"
@@ -1002,38 +1030,27 @@ private func ioDeviceSpoofController(context: AccountContext) -> ViewController 
 
 private final class IOAppearanceArguments {
     let update: (@escaping (IOSettings) -> IOSettings) -> Void
-    let pickEditedAppearance: () -> Void
-    let pickAvatarCorners: () -> Void
     let pickCustomTabBarItem: () -> Void
     let syncBadges: () -> Void
 
     init(
         update: @escaping (@escaping (IOSettings) -> IOSettings) -> Void,
-        pickEditedAppearance: @escaping () -> Void,
-        pickAvatarCorners: @escaping () -> Void,
         pickCustomTabBarItem: @escaping () -> Void,
         syncBadges: @escaping () -> Void
     ) {
         self.update = update
-        self.pickEditedAppearance = pickEditedAppearance
-        self.pickAvatarCorners = pickAvatarCorners
         self.pickCustomTabBarItem = pickCustomTabBarItem
         self.syncBadges = syncBadges
     }
 }
 
 private enum IOAppearanceSection: Int32 {
-    case avatars
-    case chatList
+    case chatList = 1
     case messages
     case badges
 }
 
 private enum IOAppearanceEntry: ItemListNodeEntry {
-    case avatarsHeader
-    case avatarCorners(Int32)
-    case singleCornerRadius(Bool)
-    case avatarsFooter
     case chatListHeader
     case customChatListTitle(String)
     case hideStories(Bool)
@@ -1041,23 +1058,16 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
     case showContactsTab(Int32)
     case disablePerChatWallpapers(Bool)
     case messagesHeader
-    case removeMessageTail(Bool)
-    case replaceEditedWithIcon(Bool)
-    case showForwardCount(Bool)
-    case hideSideShareButton(Bool)
     case showMessageSeconds(Bool)
     case disableNumberRounding(Bool)
-    case messagesFooter
     case badgesHeader
     case syncExteraBadges(Int)
 
     var section: ItemListSectionId {
         switch self {
-        case .avatarsHeader, .avatarCorners, .singleCornerRadius, .avatarsFooter:
-            return IOAppearanceSection.avatars.rawValue
         case .chatListHeader, .customChatListTitle, .hideStories, .hideAllChatsFolder, .showContactsTab, .disablePerChatWallpapers:
             return IOAppearanceSection.chatList.rawValue
-        case .messagesHeader, .removeMessageTail, .replaceEditedWithIcon, .showForwardCount, .hideSideShareButton, .showMessageSeconds, .disableNumberRounding, .messagesFooter:
+        case .messagesHeader, .showMessageSeconds, .disableNumberRounding:
             return IOAppearanceSection.messages.rawValue
         case .badgesHeader, .syncExteraBadges:
             return IOAppearanceSection.badges.rawValue
@@ -1066,10 +1076,6 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
 
     var stableId: Int32 {
         switch self {
-        case .avatarsHeader: return 0
-        case .avatarCorners: return 1
-        case .singleCornerRadius: return 2
-        case .avatarsFooter: return 3
         case .chatListHeader: return 10
         case .customChatListTitle: return 11
         case .hideStories: return 12
@@ -1077,13 +1083,8 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
         case .showContactsTab: return 14
         case .disablePerChatWallpapers: return 15
         case .messagesHeader: return 20
-        case .removeMessageTail: return 21
-        case .replaceEditedWithIcon: return 22
-        case .showForwardCount: return 23
-        case .hideSideShareButton: return 24
         case .showMessageSeconds: return 25
         case .disableNumberRounding: return 26
-        case .messagesFooter: return 27
         case .badgesHeader: return 30
         case .syncExteraBadges: return 32
         }
@@ -1096,29 +1097,6 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let arguments = arguments as! IOAppearanceArguments
         switch self {
-        case .avatarsHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "AVATAR CORNERS", sectionId: self.section)
-        case let .avatarCorners(percent):
-            let label = percent < 0 ? "Default" : "\(percent)%"
-            return IOSliderItem(
-                presentationData: presentationData,
-                title: "Avatar Corners",
-                valueText: label,
-                value: Float(percent),
-                minimumValue: -1.0,
-                maximumValue: 50.0,
-                step: 1.0,
-                sectionId: self.section,
-                updated: { value in
-                    arguments.update { var u = $0; u.avatarCornerRadiusPercent = Int32(value.rounded()); return u }
-                }
-            )
-        case let .singleCornerRadius(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Single Corner Radius", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.singleCornerRadius = value; return u }
-            })
-        case .avatarsFooter:
-            return ItemListTextItem(presentationData: presentationData, text: .plain("Forums will have the same avatar shape as regular chats when Single Corner Radius is enabled."), sectionId: self.section)
         case .chatListHeader:
             return ItemListSectionHeaderItem(presentationData: presentationData, text: "CHAT LIST", sectionId: self.section)
         case let .customChatListTitle(title):
@@ -1151,23 +1129,6 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
             })
         case .messagesHeader:
             return ItemListSectionHeaderItem(presentationData: presentationData, text: "MESSAGES", sectionId: self.section)
-        case let .removeMessageTail(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Remove Message Tail", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.removeMessageTail = value; return u }
-            })
-        case let .replaceEditedWithIcon(value):
-            let isRussian = presentationData.strings.baseLanguageCode == "ru"
-            let title = isRussian ? "Как отображать редактирование" : "Edited Message Appearance"
-            let label = value ? (isRussian ? "Иконка" : "Icon") : (isRussian ? "Надпись" : "Label")
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: arguments.pickEditedAppearance)
-        case let .showForwardCount(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show Forward Count", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showForwardCount = value; return u }
-            })
-        case let .hideSideShareButton(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide Side \"Share\" Button", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideSideShareButton = value; return u }
-            })
         case let .showMessageSeconds(value):
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Time with Seconds", value: value, sectionId: self.section, style: .blocks, updated: { value in
                 arguments.update { var u = $0; u.showMessageSeconds = value; return u }
@@ -1176,8 +1137,6 @@ private enum IOAppearanceEntry: ItemListNodeEntry {
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Disable Number Rounding", value: value, sectionId: self.section, style: .blocks, updated: { value in
                 arguments.update { var u = $0; u.disableNumberRounding = value; return u }
             })
-        case .messagesFooter:
-            return ItemListTextItem(presentationData: presentationData, text: .plain("Changing \"Remove Message Tail\" or Avatar Corners applies cleanly after switching chats or restarting."), sectionId: self.section)
         case .badgesHeader:
             return ItemListSectionHeaderItem(presentationData: presentationData, text: "EXTERAGRAM BADGES", sectionId: self.section)
         case let .syncExteraBadges(count):
@@ -1194,24 +1153,6 @@ func ioAppearanceSettingsController(context: AccountContext) -> ViewController {
 
     let arguments = IOAppearanceArguments(
         update: { f in ioUpdateSettings(context: context, f) },
-        pickEditedAppearance: {
-            let isRussian = context.sharedContext.currentPresentationData.with { $0.strings.baseLanguageCode == "ru" }
-            let title = isRussian ? "Как отображать редактирование" : "Edited Message Appearance"
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: title, options: [
-                (isRussian ? "Надпись" : "Label", { ioUpdateSettings(context: context) { var settings = $0; settings.replaceEditedWithIcon = false; return settings } }),
-                (isRussian ? "Иконка" : "Icon", { ioUpdateSettings(context: context) { var settings = $0; settings.replaceEditedWithIcon = true; return settings } })
-            ])
-        },
-        pickAvatarCorners: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Avatar Corners", options: [
-                ("Default", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = -1; return u } }),
-                ("Circle (50%)", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = 50; return u } }),
-                ("Rounded (35%)", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = 35; return u } }),
-                ("Squircle (25%)", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = 25; return u } }),
-                ("Square (12%)", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = 12; return u } }),
-                ("Sharp (0%)", { ioUpdateSettings(context: context) { var u = $0; u.avatarCornerRadiusPercent = 0; return u } })
-            ])
-        },
         pickCustomTabBarItem: {
             ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Custom TabBar Tab (Restart)", options: [
                 ("None (Default)", { ioUpdateSettings(context: context) { var u = $0; u.customTabBarItem = 0; u.showContactsTab = false; return u } }),
@@ -1248,10 +1189,6 @@ func ioAppearanceSettingsController(context: AccountContext) -> ViewController {
         let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.ioSettings]?.get(IOSettings.self) ?? IOSettings.defaultSettings
 
         let entries: [IOAppearanceEntry] = [
-            .avatarsHeader,
-            .avatarCorners(settings.avatarCornerRadiusPercent),
-            .singleCornerRadius(settings.singleCornerRadius),
-            .avatarsFooter,
             .chatListHeader,
             .customChatListTitle(settings.customChatListTitle),
             .hideStories(settings.hideStories),
@@ -1259,13 +1196,8 @@ func ioAppearanceSettingsController(context: AccountContext) -> ViewController {
             .showContactsTab(settings.customTabBarItem != 0 ? settings.customTabBarItem : (settings.showContactsTab ? 1 : 0)),
             .disablePerChatWallpapers(settings.disablePerChatWallpapers),
             .messagesHeader,
-            .removeMessageTail(settings.removeMessageTail),
-            .replaceEditedWithIcon(settings.replaceEditedWithIcon),
-            .showForwardCount(settings.showForwardCount),
-            .hideSideShareButton(settings.hideSideShareButton),
             .showMessageSeconds(settings.showMessageSeconds),
             .disableNumberRounding(settings.disableNumberRounding),
-            .messagesFooter,
             .badgesHeader,
             .syncExteraBadges(IOExteraBadges.shared.cachedProfileCount)
         ]
@@ -1296,321 +1228,225 @@ func ioAppearanceSettingsController(context: AccountContext) -> ViewController {
 
 // MARK: - 3. Chats Preferences
 
-private final class IOChatsArguments {
+private struct IOChatsArguments {
     let update: (@escaping (IOSettings) -> IOSettings) -> Void
-    let pickStickerSize: () -> Void
-    let pickStickerShape: () -> Void
-    let pickDoubleTapSeek: () -> Void
-    let pickRoundVideoMaxZoomMode: () -> Void
-    let pickDoubleTapIncoming: () -> Void
-    let pickDoubleTapOutgoing: () -> Void
-    let pickSwipeAction: () -> Void
+    let pickStickerShape: (IOStickerShape) -> Void
+    let pickDoubleTapSeek: (Int32) -> Void
+    let pickRoundVideoMaxZoomMode: (Int32) -> Void
+    let pickEditedAppearance: (Bool) -> Void
+    let pickGesture: (IOChatGesture, Int32) -> Void
     let openTextReplacement: () -> Void
+}
 
-    init(
-        update: @escaping (@escaping (IOSettings) -> IOSettings) -> Void,
-        pickStickerSize: @escaping () -> Void,
-        pickStickerShape: @escaping () -> Void,
-        pickDoubleTapSeek: @escaping () -> Void,
-        pickRoundVideoMaxZoomMode: @escaping () -> Void,
-        pickDoubleTapIncoming: @escaping () -> Void,
-        pickDoubleTapOutgoing: @escaping () -> Void,
-        pickSwipeAction: @escaping () -> Void,
-        openTextReplacement: @escaping () -> Void
-    ) {
-        self.update = update
-        self.pickStickerSize = pickStickerSize
-        self.pickStickerShape = pickStickerShape
-        self.pickDoubleTapSeek = pickDoubleTapSeek
-        self.pickRoundVideoMaxZoomMode = pickRoundVideoMaxZoomMode
-        self.pickDoubleTapIncoming = pickDoubleTapIncoming
-        self.pickDoubleTapOutgoing = pickDoubleTapOutgoing
-        self.pickSwipeAction = pickSwipeAction
-        self.openTextReplacement = openTextReplacement
+private extension IOStickerShape {
+    func title(strings: PresentationStrings) -> String {
+        switch self {
+        case .default: return strings.IO_Chats_StickerShapeDefault
+        case .rounded: return strings.IO_Chats_StickerShapeRounded
+        case .message: return strings.IO_Chats_StickerShapeMessage
+        }
+    }
+}
+
+private enum IOChatGesture: Equatable {
+    case doubleTapIncoming
+    case doubleTapOutgoing
+    case swipe
+
+    func title(strings: PresentationStrings) -> String {
+        switch self {
+        case .doubleTapIncoming: return strings.IO_Chats_DoubleTapIncoming
+        case .doubleTapOutgoing: return strings.IO_Chats_DoubleTapOutgoing
+        case .swipe: return strings.IO_Chats_Swipe
+        }
+    }
+
+    func labels(strings: PresentationStrings) -> [String] {
+        switch self {
+        case .doubleTapIncoming:
+            return [strings.IO_Chats_ActionReaction, strings.IO_Chats_ActionReply, strings.IO_Chats_ActionCopy, strings.IO_Chats_ActionForward, strings.Common_Delete, strings.IO_Chats_None]
+        case .doubleTapOutgoing:
+            return [strings.IO_Chats_ActionReaction, strings.IO_Chats_ActionReply, strings.IO_Chats_ActionCopy, strings.IO_Chats_ActionForward, strings.Common_Delete, strings.Common_Edit, strings.IO_Chats_None]
+        case .swipe:
+            return [strings.IO_Chats_ActionReply, strings.IO_Chats_ActionForward, strings.IO_Chats_ActionCopy, strings.Common_Delete, strings.IO_Chats_None]
+        }
+    }
+
+    func labelIndex(value: Int32, count: Int) -> Int {
+        let index = Int(value)
+        return (0 ..< count).contains(index) ? index : 0
+    }
+
+    var setting: WritableKeyPath<IOSettings, Int32> {
+        switch self {
+        case .doubleTapIncoming: return \.doubleTapIncomingAction
+        case .doubleTapOutgoing: return \.doubleTapOutgoingAction
+        case .swipe: return \.swipeAction
+        }
     }
 }
 
 private enum IOChatsSection: Int32 {
     case stickers
-    case reactions
+    case stickersAndEmoji
     case gestures
-    case contextMenu
-    case input
+    case chats
+    case messages
+    case messageMenu
     case confirmations
-    case media
-    case roundVideoPicker
+    case camera
+    case photos
+    case videos
+
+    func title(strings: PresentationStrings) -> String {
+        switch self {
+        case .stickers: return strings.IO_Chats_Stickers
+        case .stickersAndEmoji: return strings.IO_Chats_StickersAndEmoji
+        case .gestures: return strings.IO_Chats_Gestures
+        case .chats: return strings.IO_Chats_Title
+        case .messages: return strings.IO_Chats_Messages
+        case .messageMenu: return strings.IO_Chats_MessageMenu
+        case .confirmations: return strings.IO_Chats_Confirmations
+        case .camera: return strings.IO_Chats_Camera
+        case .photos: return strings.IO_Chats_Photos
+        case .videos: return strings.IO_Chats_Videos
+        }
+    }
 }
 
 private enum IOChatsEntry: ItemListNodeEntry {
-    case stickersHeader
+    case header(IOChatsSection)
+    case footer(IOChatsSection, String)
+    case toggle(IOChatsSection, Int32, String, Bool, WritableKeyPath<IOSettings, Bool>)
     case stickerSize(Int32)
-    case stickerPreview(Int32, Int32)
-    case stickerShape(Int32)
-    case disableGreetingSticker(Bool)
-    case reactionsHeader
-    case hideReactionsPrivate(Bool)
-    case hideReactionsGroups(Bool)
-    case hideReactionsChannels(Bool)
-    case gesturesHeader
+    case stickerPreview(Int32, IOStickerShape, PresentationChatBubbleCorners, Bool)
+    case stickerShape(IOStickerShape)
     case gesturePreview(Int32, Int32)
-    case doubleTapIncoming(Int32)
-    case doubleTapOutgoing(Int32)
-    case swipeAction(Int32)
-    case contextMenuHeader
-    case showReplyInMenu(Bool)
-    case showCopyInMenu(Bool)
-    case showForwardInMenu(Bool)
-    case showPinInMenu(Bool)
-    case showDeleteInMenu(Bool)
-    case inputHeader
-    case hideKeyboardOnScroll(Bool)
-    case hideSendAsButton(Bool)
-    case filterZalgo(Bool)
-    case showTranslateInMenu(Bool)
+    case gesture(IOChatGesture, Int32)
     case textReplacement(Int)
-    case confirmationsHeader
-    case confirmStickers(Bool)
-    case confirmGif(Bool)
-    case confirmVoice(Bool)
-    case confirmRoundVideo(Bool)
-    case mediaHeader
-    case alwaysSendInHD(Bool)
-    case roundVideo60Fps(Bool)
+    case editedAppearance(Bool)
     case roundVideoMaxZoomMode(Int32)
     case doubleTapSeek(Int32)
-    case askRoundVideoCamera(Bool)
-    case askRoundVideoCameraInfo
 
-    var section: ItemListSectionId {
+    private var group: IOChatsSection {
         switch self {
-        case .stickersHeader, .stickerSize, .stickerPreview, .stickerShape, .disableGreetingSticker:
-            return IOChatsSection.stickers.rawValue
-        case .reactionsHeader, .hideReactionsPrivate, .hideReactionsGroups, .hideReactionsChannels:
-            return IOChatsSection.reactions.rawValue
-        case .gesturesHeader, .gesturePreview, .doubleTapIncoming, .doubleTapOutgoing, .swipeAction:
-            return IOChatsSection.gestures.rawValue
-        case .contextMenuHeader, .showReplyInMenu, .showCopyInMenu, .showForwardInMenu, .showPinInMenu, .showDeleteInMenu:
-            return IOChatsSection.contextMenu.rawValue
-        case .inputHeader, .hideKeyboardOnScroll, .hideSendAsButton, .filterZalgo, .showTranslateInMenu, .textReplacement:
-            return IOChatsSection.input.rawValue
-        case .confirmationsHeader, .confirmStickers, .confirmGif, .confirmVoice, .confirmRoundVideo:
-            return IOChatsSection.confirmations.rawValue
-        case .mediaHeader, .alwaysSendInHD, .roundVideo60Fps, .roundVideoMaxZoomMode, .doubleTapSeek:
-            return IOChatsSection.media.rawValue
-        case .askRoundVideoCamera, .askRoundVideoCameraInfo:
-            return IOChatsSection.roundVideoPicker.rawValue
+        case let .header(group), let .footer(group, _), let .toggle(group, _, _, _, _):
+            return group
+        case .stickerSize, .stickerPreview, .stickerShape:
+            return .stickers
+        case .gesturePreview, .gesture:
+            return .gestures
+        case .textReplacement:
+            return .chats
+        case .editedAppearance:
+            return .messages
+        case .roundVideoMaxZoomMode:
+            return .camera
+        case .doubleTapSeek:
+            return .videos
         }
     }
+
+    var section: ItemListSectionId { return self.group.rawValue }
 
     var stableId: Int32 {
+        let index: Int32
         switch self {
-        case .stickersHeader: return 0
-        case .stickerSize: return 1
-        case .stickerPreview: return 2
-        case .stickerShape: return 3
-        case .disableGreetingSticker: return 4
-        case .reactionsHeader: return 10
-        case .hideReactionsPrivate: return 11
-        case .hideReactionsGroups: return 12
-        case .hideReactionsChannels: return 13
-        case .gesturesHeader: return 14
-        case .gesturePreview: return 15
-        case .doubleTapIncoming: return 16
-        case .doubleTapOutgoing: return 17
-        case .swipeAction: return 18
-        case .contextMenuHeader: return 50
-        case .showReplyInMenu: return 51
-        case .showCopyInMenu: return 52
-        case .showForwardInMenu: return 53
-        case .showPinInMenu: return 54
-        case .showDeleteInMenu: return 55
-        case .inputHeader: return 20
-        case .hideKeyboardOnScroll: return 21
-        case .hideSendAsButton: return 22
-        case .filterZalgo: return 23
-        case .showTranslateInMenu: return 24
-        case .textReplacement: return 25
-        case .confirmationsHeader: return 30
-        case .confirmStickers: return 31
-        case .confirmGif: return 32
-        case .confirmVoice: return 33
-        case .confirmRoundVideo: return 34
-        case .mediaHeader: return 40
-        case .alwaysSendInHD: return 41
-        case .roundVideo60Fps: return 42
-        case .roundVideoMaxZoomMode: return 43
-        case .doubleTapSeek: return 44
-        case .askRoundVideoCamera: return 45
-        case .askRoundVideoCameraInfo: return 46
+        case .header: index = 0
+        case .footer: index = 99
+        case let .toggle(_, row, _, _, _): index = row
+        case .stickerSize, .gesturePreview, .doubleTapSeek: index = 1
+        case .stickerPreview, .roundVideoMaxZoomMode, .editedAppearance: index = 2
+        case .stickerShape: index = 3
+        case let .gesture(gesture, _):
+            switch gesture {
+            case .doubleTapIncoming: index = 2
+            case .doubleTapOutgoing: index = 3
+            case .swipe: index = 4
+            }
+        case .textReplacement: index = 6
         }
+        return self.section * 100 + index
     }
 
-    static func <(lhs: IOChatsEntry, rhs: IOChatsEntry) -> Bool {
+    static func < (lhs: Self, rhs: Self) -> Bool {
         return lhs.stableId < rhs.stableId
     }
 
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let arguments = arguments as! IOChatsArguments
+        let strings = presentationData.strings
+
         switch self {
-        case .stickersHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "STICKERS", sectionId: self.section)
+        case let .header(group):
+            return ItemListSectionHeaderItem(presentationData: presentationData, text: group.title(strings: strings), sectionId: self.section)
+        case let .footer(_, text):
+            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
+        case let .toggle(_, _, title, enabled, keyPath):
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, maximumNumberOfLines: 2, sectionId: self.section, style: .blocks, updated: { enabled in
+                arguments.update { settings in
+                    var settings = settings
+                    settings[keyPath: keyPath] = enabled
+                    return settings
+                }
+            })
         case let .stickerSize(percent):
-            return IOSliderItem(
-                presentationData: presentationData,
-                title: "Sticker Size",
-                valueText: "\(percent)%",
-                value: Float(percent),
-                minimumValue: 50.0,
-                maximumValue: 140.0,
-                step: 5.0,
-                sectionId: self.section,
-                updated: { value in
-                    arguments.update { var u = $0; u.stickerSizePercent = Int32(value.rounded()); return u }
+            return IOSliderItem(presentationData: presentationData, title: strings.IO_Chats_StickerSize, valueText: "\(percent)%", value: Float(percent), minimumValue: 50.0, maximumValue: 140.0, step: 5.0, sectionId: self.section, usesInsetGroupedLayout: true, updated: { value in
+                arguments.update { settings in
+                    var settings = settings
+                    settings.stickerSizePercent = Int32(value.rounded())
+                    return settings
                 }
-            )
-        case let .stickerPreview(sizePercent, shape):
-            return IOStickerPreviewItem(presentationData: presentationData, sectionId: self.section, sizePercent: sizePercent, shape: shape)
+            })
+        case let .stickerPreview(sizePercent, shape, bubbleCorners, hasWallpaper):
+            return IOStickerPreviewItem(presentationData: presentationData, sectionId: self.section, sizePercent: sizePercent, shape: shape, bubbleCorners: bubbleCorners, hasWallpaper: hasWallpaper)
         case let .stickerShape(shape):
-            return IOStickerShapePickerItem(
-                presentationData: presentationData,
-                sectionId: self.section,
-                selectedShape: shape,
-                updated: { newShape in
-                    arguments.update { var u = $0; u.stickerShape = newShape; return u }
-                }
-            )
-        case let .disableGreetingSticker(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Disable Greeting Sticker", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.disableGreetingSticker = value; return u }
-            })
-        case .reactionsHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "HIDE REACTIONS", sectionId: self.section)
-        case let .hideReactionsPrivate(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide in Private Chats", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideReactionsInPrivateChats = value; return u }
-            })
-        case let .hideReactionsGroups(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide in Groups", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideReactionsInGroups = value; return u }
-            })
-        case let .hideReactionsChannels(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide in Channels", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideReactionsInChannels = value; return u }
-            })
-        case .gesturesHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "GESTURES", sectionId: self.section)
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: strings.IO_Chats_StickerShape, label: shape.title(strings: strings), sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickStickerShape(shape) })
         case let .gesturePreview(incoming, outgoing):
             return IOGesturePreviewItem(presentationData: presentationData, sectionId: self.section, incomingAction: incoming, outgoingAction: outgoing)
-        case let .doubleTapIncoming(action):
-            let labels = ["Reaction", "Reply", "Copy", "Forward", "Delete", "None"]
-            let label = (action >= 0 && Int(action) < labels.count) ? labels[Int(action)] : "Reaction"
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: ioTintedSymbolIcon("arrow.down.left.circle.fill", color: presentationData.theme.list.itemAccentColor), title: "Double Tap (Incoming)", label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
-                arguments.pickDoubleTapIncoming()
-            })
-        case let .doubleTapOutgoing(action):
-            let labels = ["Reaction", "Reply", "Copy", "Forward", "Delete", "Edit", "None"]
-            let label = (action >= 0 && Int(action) < labels.count) ? labels[Int(action)] : "Reaction"
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: ioTintedSymbolIcon("arrow.up.right.circle.fill", color: presentationData.theme.list.itemAccentColor), title: "Double Tap (Outgoing)", label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
-                arguments.pickDoubleTapOutgoing()
-            })
-        case let .swipeAction(action):
-            let labels = ["Reply", "Forward", "Copy", "Delete", "None"]
-            let label = (action >= 0 && Int(action) < labels.count) ? labels[Int(action)] : "Reply"
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: ioTintedSymbolIcon("arrow.uturn.left.circle.fill", color: presentationData.theme.list.itemAccentColor), title: "Swipe Message", label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
-                arguments.pickSwipeAction()
-            })
-        case .contextMenuHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "CONTEXT MENU ITEMS", sectionId: self.section)
-        case let .showReplyInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show \"Reply\"", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showReplyInMenu = value; return u }
-            })
-        case let .showCopyInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show \"Copy\"", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showCopyInMenu = value; return u }
-            })
-        case let .showForwardInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show \"Forward\"", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showForwardInMenu = value; return u }
-            })
-        case let .showPinInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show \"Pin\"", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showPinInMenu = value; return u }
-            })
-        case let .showDeleteInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Show \"Delete\"", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showDeleteInMenu = value; return u }
-            })
-        case .inputHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "CHATS & INPUT", sectionId: self.section)
-        case let .hideKeyboardOnScroll(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide Keyboard on Scroll", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideKeyboardOnScroll = value; return u }
-            })
-        case let .hideSendAsButton(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide \"Send as...\" Button", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.hideSendAsButton = value; return u }
-            })
-        case let .filterZalgo(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Filter Zalgo Text", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.filterZalgo = value; return u }
-            })
-        case let .showTranslateInMenu(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Translate (iO) in Menu", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.showTranslateInMenu = value; return u }
-            })
+        case let .gesture(gesture, value):
+            let labels = gesture.labels(strings: strings)
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: gesture.title(strings: strings), label: labels[gesture.labelIndex(value: value, count: labels.count)], sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickGesture(gesture, value) })
         case let .textReplacement(count):
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Text Replacement", label: count > 0 ? "\(count)" : "Off", sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: {
-                arguments.openTextReplacement()
-            })
-        case .confirmationsHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "SEND CONFIRMATIONS", sectionId: self.section)
-        case let .confirmStickers(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Confirm Sending Stickers", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.confirmSendingStickers = value; return u }
-            })
-        case let .confirmGif(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Confirm Sending GIFs", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.confirmSendingGif = value; return u }
-            })
-        case let .confirmVoice(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Confirm Sending Voice Messages", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.confirmSendingVoice = value; return u }
-            })
-        case let .confirmRoundVideo(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Confirm Sending Round Videos", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.confirmSendingRoundVideo = value; return u }
-            })
-        case .mediaHeader:
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: "PHOTOS & VIDEOS", sectionId: self.section)
-        case let .alwaysSendInHD(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Always Send Photos in HD", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.alwaysSendInHD = value; return u }
-            })
-        case let .roundVideo60Fps(value):
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "60 FPS Round Videos", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.roundVideo60Fps = value; return u }
-            })
-        case let .askRoundVideoCamera(value):
-            let isRu = presentationData.strings.baseLanguageCode == "ru"
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: isRu ? "Спрашивать камеру каждый раз" : "Always Ask Which Camera", value: value, sectionId: self.section, style: .blocks, updated: { value in
-                arguments.update { var u = $0; u.askRoundVideoCameraBeforeRecording = value; return u }
-            })
-        case .askRoundVideoCameraInfo:
-            let isRu = presentationData.strings.baseLanguageCode == "ru"
-            return ItemListTextItem(presentationData: presentationData, text: .plain(isRu ? "Перед записью кружка показывать окно выбора основной или фронтальной камеры." : "Show a camera picker sheet before recording a round video."), sectionId: self.section)
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: strings.IO_Chats_TextReplacement, label: count > 0 ? String(count) : strings.IO_Chats_Off, sectionId: self.section, style: .blocks, disclosureStyle: .arrow, action: arguments.openTextReplacement)
+        case let .editedAppearance(useIcon):
+            let title = strings.baseLanguageCode == "ru" ? "Как отображать редактирование" : strings.IO_Chats_EditedAppearance
+            let label = useIcon ? (strings.baseLanguageCode == "ru" ? "Иконка" : strings.IO_Chats_EditedIcon) : (strings.baseLanguageCode == "ru" ? "Надпись" : strings.IO_Chats_EditedLabel)
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickEditedAppearance(useIcon) })
         case let .roundVideoMaxZoomMode(mode):
-            let isRu = presentationData.strings.baseLanguageCode == "ru"
-            let label = mode == 0 ? (isRu ? "До порога качества" : "Quality Threshold") : (isRu ? "Максимум камеры" : "Hardware Maximum")
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: isRu ? "Макс. зум в кружках" : "Round Video Max Zoom", label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
-                arguments.pickRoundVideoMaxZoomMode()
-            })
+            let isRussian = strings.baseLanguageCode == "ru"
+            let title = isRussian ? "Макс. зум в кружках" : strings.IO_Chats_RoundMaxZoom
+            let label = mode == 0 ? (isRussian ? "До порога качества" : strings.IO_Chats_RoundZoomQuality) : (isRussian ? "Максимум камеры" : strings.IO_Chats_RoundZoomHardware)
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickRoundVideoMaxZoomMode(mode) })
         case let .doubleTapSeek(seconds):
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: "Double Tap Skip Time", label: "\(seconds) seconds", sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
-                arguments.pickDoubleTapSeek()
-            })
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: strings.IO_Chats_DoubleTapSeek, label: strings.IO_Chats_Seconds(String(seconds)).string, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: { arguments.pickDoubleTapSeek(seconds) })
         }
     }
+}
+
+private func ioChatSettingsOptions<T: Equatable>(
+    context: AccountContext,
+    present: ((ViewController) -> Void)?,
+    title: String,
+    choices: [(T, String)],
+    selected: T,
+    setting: WritableKeyPath<IOSettings, T>
+) {
+    ioPresentOptionsSheet(
+        context: context,
+        present: present,
+        title: title,
+        selectedIndex: choices.firstIndex(where: { $0.0 == selected }) ?? 0,
+        options: choices.map { value, title in
+            (title, {
+                ioUpdateSettings(context: context) { settings in
+                    var settings = settings
+                    settings[keyPath: setting] = value
+                    return settings
+                }
+            })
+        }
+    )
 }
 
 func ioChatsSettingsController(context: AccountContext) -> ViewController {
@@ -1619,66 +1455,42 @@ func ioChatsSettingsController(context: AccountContext) -> ViewController {
 
     let arguments = IOChatsArguments(
         update: { f in ioUpdateSettings(context: context, f) },
-        pickStickerSize: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Sticker Size", options: [
-                ("Small (60%)", { ioUpdateSettings(context: context) { var u = $0; u.stickerSizePercent = 60; return u } }),
-                ("Medium (80%)", { ioUpdateSettings(context: context) { var u = $0; u.stickerSizePercent = 80; return u } }),
-                ("Default (100%)", { ioUpdateSettings(context: context) { var u = $0; u.stickerSizePercent = 100; return u } }),
-                ("Large (120%)", { ioUpdateSettings(context: context) { var u = $0; u.stickerSizePercent = 120; return u } })
-            ])
+        pickStickerShape: { selected in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let choices = IOStickerShape.allCases.map { ($0.rawValue, $0.title(strings: strings)) }
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: strings.IO_Chats_StickerShape, choices: choices, selected: selected.rawValue, setting: \.stickerShape)
         },
-        pickStickerShape: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Sticker Shape", options: [
-                ("Default", { ioUpdateSettings(context: context) { var u = $0; u.stickerShape = 0; return u } }),
-                ("Square", { ioUpdateSettings(context: context) { var u = $0; u.stickerShape = 1; return u } }),
-                ("Rounded Square", { ioUpdateSettings(context: context) { var u = $0; u.stickerShape = 2; return u } }),
-                ("Message Bubble", { ioUpdateSettings(context: context) { var u = $0; u.stickerShape = 3; return u } })
-            ])
+        pickDoubleTapSeek: { selected in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let choices: [(Int32, String)] = [Int32(5), 10, 15, 30].map { ($0, strings.IO_Chats_Seconds(String($0)).string) }
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: strings.IO_Chats_DoubleTapSeek, choices: choices, selected: selected, setting: \.doubleTapSeekSeconds)
         },
-        pickDoubleTapSeek: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Double Tap Skip Time", options: [
-                ("5 seconds", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapSeekSeconds = 5; return u } }),
-                ("10 seconds", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapSeekSeconds = 10; return u } }),
-                ("15 seconds (Default)", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapSeekSeconds = 15; return u } }),
-                ("30 seconds", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapSeekSeconds = 30; return u } })
-            ])
+        pickRoundVideoMaxZoomMode: { selected in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let isRussian = strings.baseLanguageCode == "ru"
+            let title = isRussian ? "Макс. зум в кружках" : strings.IO_Chats_RoundMaxZoom
+            let choices: [(Int32, String)] = [
+                (0, isRussian ? "До порога качества" : strings.IO_Chats_RoundZoomQuality),
+                (1, isRussian ? "Максимум камеры" : strings.IO_Chats_RoundZoomHardware)
+            ]
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: title, choices: choices, selected: selected == 0 ? 0 : 1, setting: \.roundVideoMaxZoomMode)
         },
-        pickRoundVideoMaxZoomMode: {
-            let isRu = context.sharedContext.currentPresentationData.with({ $0 }).strings.baseLanguageCode == "ru"
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: isRu ? "Макс. зум в кружках" : "Round Video Max Zoom", options: [
-                (isRu ? "До порога качества" : "Quality Threshold", { ioUpdateSettings(context: context) { var u = $0; u.roundVideoMaxZoomMode = 0; return u } }),
-                (isRu ? "Максимум камеры (По умолчанию)" : "Hardware Maximum (Default)", { ioUpdateSettings(context: context) { var u = $0; u.roundVideoMaxZoomMode = 1; return u } })
-            ])
+        pickEditedAppearance: { useIcon in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let isRussian = strings.baseLanguageCode == "ru"
+            let title = isRussian ? "Как отображать редактирование" : strings.IO_Chats_EditedAppearance
+            let choices = [
+                (false, isRussian ? "Надпись" : strings.IO_Chats_EditedLabel),
+                (true, isRussian ? "Иконка" : strings.IO_Chats_EditedIcon)
+            ]
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: title, choices: choices, selected: useIcon, setting: \.replaceEditedWithIcon)
         },
-        pickDoubleTapIncoming: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Double Tap (Incoming)", options: [
-                ("Reaction (Default)", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 0; return u } }),
-                ("Reply", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 1; return u } }),
-                ("Copy", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 2; return u } }),
-                ("Forward", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 3; return u } }),
-                ("Delete", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 4; return u } }),
-                ("None", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapIncomingAction = 5; return u } })
-            ])
-        },
-        pickDoubleTapOutgoing: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Double Tap (Outgoing)", options: [
-                ("Reaction (Default)", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 0; return u } }),
-                ("Reply", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 1; return u } }),
-                ("Copy", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 2; return u } }),
-                ("Forward", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 3; return u } }),
-                ("Delete", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 4; return u } }),
-                ("Edit", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 5; return u } }),
-                ("None", { ioUpdateSettings(context: context) { var u = $0; u.doubleTapOutgoingAction = 6; return u } })
-            ])
-        },
-        pickSwipeAction: {
-            ioPresentOptionsSheet(context: context, present: presentControllerImpl, title: "Swipe Message", options: [
-                ("Reply (Default)", { ioUpdateSettings(context: context) { var u = $0; u.swipeAction = 0; return u } }),
-                ("Forward", { ioUpdateSettings(context: context) { var u = $0; u.swipeAction = 1; return u } }),
-                ("Copy", { ioUpdateSettings(context: context) { var u = $0; u.swipeAction = 2; return u } }),
-                ("Delete", { ioUpdateSettings(context: context) { var u = $0; u.swipeAction = 3; return u } }),
-                ("None", { ioUpdateSettings(context: context) { var u = $0; u.swipeAction = 4; return u } })
-            ])
+        pickGesture: { gesture, value in
+            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
+            let labels = gesture.labels(strings: strings)
+            let choices = labels.enumerated().map { (Int32($0.offset), $0.element) }
+            let selected = Int32(gesture.labelIndex(value: value, count: labels.count))
+            ioChatSettingsOptions(context: context, present: presentControllerImpl, title: gesture.title(strings: strings), choices: choices, selected: selected, setting: gesture.setting)
         },
         openTextReplacement: {
             pushControllerImpl?(ioTextReplacementController(context: context))
@@ -1691,67 +1503,77 @@ func ioChatsSettingsController(context: AccountContext) -> ViewController {
     )
     |> deliverOnMainQueue
     |> map { presentationData, sharedData -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        var presentationData = presentationData
-        presentationData = presentationData.withUpdated(theme: presentationData.theme.withModalBlocksBackground())
+        let presentationData = presentationData.withUpdated(theme: presentationData.theme.withModalBlocksBackground())
         let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.ioSettings]?.get(IOSettings.self) ?? IOSettings.defaultSettings
+        let shape = IOStickerShape(storedValue: settings.stickerShape)
+        let strings = presentationData.strings
+
+        func toggle(_ section: IOChatsSection, _ index: Int32, _ title: String, _ keyPath: WritableKeyPath<IOSettings, Bool>) -> IOChatsEntry {
+            return .toggle(section, index, title, settings[keyPath: keyPath], keyPath)
+        }
 
         let entries: [IOChatsEntry] = [
-            .stickersHeader,
+            .header(.stickers),
             .stickerSize(settings.stickerSizePercent),
-            .stickerPreview(settings.stickerSizePercent, settings.stickerShape),
-            .stickerShape(settings.stickerShape),
-            .disableGreetingSticker(settings.disableGreetingSticker),
-            .reactionsHeader,
-            .hideReactionsPrivate(settings.hideReactionsInPrivateChats),
-            .hideReactionsGroups(settings.hideReactionsInGroups),
-            .hideReactionsChannels(settings.hideReactionsInChannels),
-            .gesturesHeader,
+            .stickerPreview(settings.stickerSizePercent, shape, presentationData.chatBubbleCorners, presentationData.chatWallpaper != .color(0xffffff)),
+            .stickerShape(shape),
+            .footer(.stickers, strings.IO_Chats_StickersHelp),
+            .header(.stickersAndEmoji),
+            toggle(.stickersAndEmoji, 1, strings.IO_Chats_ReactionsPrivate, \.hideReactionsInPrivateChats),
+            toggle(.stickersAndEmoji, 2, strings.IO_Chats_ReactionsGroups, \.hideReactionsInGroups),
+            toggle(.stickersAndEmoji, 3, strings.IO_Chats_ReactionsChannels, \.hideReactionsInChannels),
+            .footer(.stickersAndEmoji, strings.IO_Chats_ReactionsHelp),
+            .header(.gestures),
             .gesturePreview(settings.doubleTapIncomingAction, settings.doubleTapOutgoingAction),
-            .doubleTapIncoming(settings.doubleTapIncomingAction),
-            .doubleTapOutgoing(settings.doubleTapOutgoingAction),
-            .swipeAction(settings.swipeAction),
-            .contextMenuHeader,
-            .showReplyInMenu(settings.showReplyInMenu),
-            .showCopyInMenu(settings.showCopyInMenu),
-            .showForwardInMenu(settings.showForwardInMenu),
-            .showPinInMenu(settings.showPinInMenu),
-            .showDeleteInMenu(settings.showDeleteInMenu),
-            .inputHeader,
-            .hideKeyboardOnScroll(settings.hideKeyboardOnScroll),
-            .hideSendAsButton(settings.hideSendAsButton),
-            .filterZalgo(settings.filterZalgo),
-            .showTranslateInMenu(settings.showTranslateInMenu),
+            .gesture(.doubleTapIncoming, settings.doubleTapIncomingAction),
+            .gesture(.doubleTapOutgoing, settings.doubleTapOutgoingAction),
+            .gesture(.swipe, settings.swipeAction),
+            .footer(.gestures, strings.IO_Chats_GesturesHelp),
+            .header(.chats),
+            toggle(.chats, 1, strings.IO_Chats_DisableGreetingSticker, \.disableGreetingSticker),
+            toggle(.chats, 2, strings.IO_Chats_HideKeyboardOnScroll, \.hideKeyboardOnScroll),
+            toggle(.chats, 3, strings.IO_Chats_HideSendAs, \.hideSendAsButton),
+            toggle(.chats, 4, strings.IO_Chats_FilterZalgo, \.filterZalgo),
+            toggle(.chats, 5, strings.IO_Chats_ShowTranslate, \.showTranslateInMenu),
             .textReplacement(settings.textReplacements.count),
-            .confirmationsHeader,
-            .confirmStickers(settings.confirmSendingStickers),
-            .confirmGif(settings.confirmSendingGif),
-            .confirmVoice(settings.confirmSendingVoice),
-            .confirmRoundVideo(settings.confirmSendingRoundVideo),
-            .mediaHeader,
-            .alwaysSendInHD(settings.alwaysSendInHD),
-            .roundVideo60Fps(settings.roundVideo60Fps),
+            .footer(.chats, strings.IO_Chats_InputHelp),
+            .header(.messages),
+            toggle(.messages, 1, strings.IO_Chats_RemoveMessageTail, \.removeMessageTail),
+            .editedAppearance(settings.replaceEditedWithIcon),
+            toggle(.messages, 3, strings.IO_Chats_ForwardCount, \.showForwardCount),
+            toggle(.messages, 4, strings.IO_Chats_HideSideShare, \.hideSideShareButton),
+            .header(.messageMenu),
+            toggle(.messageMenu, 1, strings.IO_Chats_MenuReply, \.showReplyInMenu),
+            toggle(.messageMenu, 2, strings.IO_Chats_MenuCopy, \.showCopyInMenu),
+            toggle(.messageMenu, 3, strings.IO_Chats_MenuForward, \.showForwardInMenu),
+            toggle(.messageMenu, 4, strings.IO_Chats_MenuPin, \.showPinInMenu),
+            toggle(.messageMenu, 5, strings.IO_Chats_MenuDelete, \.showDeleteInMenu),
+            .footer(.messageMenu, strings.IO_Chats_MessageMenuHelp),
+            .header(.confirmations),
+            toggle(.confirmations, 1, strings.IO_Chats_ConfirmStickers, \.confirmSendingStickers),
+            toggle(.confirmations, 2, strings.IO_Chats_ConfirmGIF, \.confirmSendingGif),
+            toggle(.confirmations, 3, strings.IO_Chats_ConfirmVoice, \.confirmSendingVoice),
+            toggle(.confirmations, 4, strings.IO_Chats_ConfirmRoundVideo, \.confirmSendingRoundVideo),
+            .header(.camera),
+            toggle(.camera, 1, strings.IO_Chats_RoundFPS, \.roundVideo60Fps),
             .roundVideoMaxZoomMode(settings.roundVideoMaxZoomMode),
-            .doubleTapSeek(settings.doubleTapSeekSeconds),
-            .askRoundVideoCamera(settings.askRoundVideoCameraBeforeRecording),
-            .askRoundVideoCameraInfo
+            toggle(.camera, 3, strings.baseLanguageCode == "ru" ? "Спрашивать камеру каждый раз" : strings.IO_Chats_AskCamera, \.askRoundVideoCameraBeforeRecording),
+            .footer(.camera, strings.baseLanguageCode == "ru" ? "Перед записью кружка показывать окно выбора основной или фронтальной камеры." : strings.IO_Chats_CameraHelp),
+            .header(.photos),
+            toggle(.photos, 1, strings.IO_Chats_PhotosHD, \.alwaysSendInHD),
+            .header(.videos),
+            .doubleTapSeek(settings.doubleTapSeekSeconds)
         ]
+        let data = ItemListPresentationData(presentationData)
         return (
             ItemListControllerState(
-                presentationData: ItemListPresentationData(presentationData),
-                title: .text("Chats"),
+                presentationData: data,
+                title: .text(data.strings.IO_Chats_Title),
                 leftNavigationButton: nil,
                 rightNavigationButton: nil,
-                backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
+                backNavigationButton: ItemListBackButton(title: data.strings.Common_Back)
             ),
-            (
-                ItemListNodeState(
-                    presentationData: ItemListPresentationData(presentationData),
-                    entries: entries,
-                    style: .blocks,
-                    animateChanges: true
-                ),
-                arguments
-            )
+            (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), arguments)
         )
     }
 
@@ -2472,6 +2294,29 @@ func ioBackupSettingsController(context: AccountContext) -> ViewController {
     return controller
 }
 
+private func ioApplyChatsBlockLayout(
+    theme: PresentationTheme,
+    params: ListViewItemLayoutParams,
+    height: CGFloat,
+    neighbors: ItemListNeighbors,
+    background: ASDisplayNode,
+    corners: ASImageNode,
+    separator: ASDisplayNode
+) {
+    let hasTopCorners: Bool
+    if case .sameSection(false) = neighbors.top { hasTopCorners = false } else { hasTopCorners = true }
+    let hasBottomCorners: Bool
+    if case .sameSection(false) = neighbors.bottom { hasBottomCorners = false } else { hasBottomCorners = true }
+    let frame = CGRect(x: params.leftInset, y: 0.0, width: max(0.0, params.width - params.leftInset - params.rightInset), height: height)
+    background.frame = frame
+    background.backgroundColor = theme.list.itemBlocksBackgroundColor
+    corners.image = itemListHasRoundedBlockLayout(params) ? PresentationResourcesItemList.cornersImage(theme, top: hasTopCorners, bottom: hasBottomCorners, glass: true) : nil
+    corners.frame = frame
+    separator.backgroundColor = theme.list.itemBlocksSeparatorColor
+    separator.isHidden = hasBottomCorners
+    separator.frame = CGRect(x: frame.minX + 16.0, y: height - UIScreenPixel, width: max(0.0, frame.width - 32.0), height: UIScreenPixel)
+}
+
 private final class IOSliderItem: ListViewItem, ItemListItem {
     let presentationData: ItemListPresentationData
     let title: String
@@ -2481,6 +2326,7 @@ private final class IOSliderItem: ListViewItem, ItemListItem {
     let maximumValue: Float
     let step: Float
     let sectionId: ItemListSectionId
+    let usesInsetGroupedLayout: Bool
     let updated: (Float) -> Void
 
     init(
@@ -2492,6 +2338,7 @@ private final class IOSliderItem: ListViewItem, ItemListItem {
         maximumValue: Float,
         step: Float,
         sectionId: ItemListSectionId,
+        usesInsetGroupedLayout: Bool = false,
         updated: @escaping (Float) -> Void
     ) {
         self.presentationData = presentationData
@@ -2502,6 +2349,7 @@ private final class IOSliderItem: ListViewItem, ItemListItem {
         self.maximumValue = maximumValue
         self.step = step
         self.sectionId = sectionId
+        self.usesInsetGroupedLayout = usesInsetGroupedLayout
         self.updated = updated
     }
 
@@ -2538,6 +2386,7 @@ private final class IOSliderItemNode: ListViewItemNode {
     private let backgroundNode = ASDisplayNode()
     private let topStripeNode = ASDisplayNode()
     private let bottomStripeNode = ASDisplayNode()
+    private let cornersNode = ASImageNode()
     private let titleLabel = UILabel()
     private let valueLabel = UILabel()
     private let slider = UISlider()
@@ -2547,10 +2396,13 @@ private final class IOSliderItemNode: ListViewItemNode {
         self.backgroundNode.isLayerBacked = true
         self.topStripeNode.isLayerBacked = true
         self.bottomStripeNode.isLayerBacked = true
+        self.cornersNode.isLayerBacked = true
+        self.cornersNode.displaysAsynchronously = false
         super.init(layerBacked: false)
         self.addSubnode(self.backgroundNode)
         self.addSubnode(self.topStripeNode)
         self.addSubnode(self.bottomStripeNode)
+        self.addSubnode(self.cornersNode)
     }
 
     override func didLoad() {
@@ -2558,6 +2410,8 @@ private final class IOSliderItemNode: ListViewItemNode {
         self.titleLabel.font = Font.regular(17.0)
         self.valueLabel.font = Font.regular(16.0)
         self.valueLabel.textAlignment = .right
+        self.titleLabel.isAccessibilityElement = false
+        self.valueLabel.isAccessibilityElement = false
         self.slider.addTarget(self, action: #selector(self.sliderChanged), for: .valueChanged)
         self.slider.disablesInteractiveTransitionGestureRecognizer = true
         self.view.disablesInteractiveTransitionGestureRecognizer = true
@@ -2578,7 +2432,9 @@ private final class IOSliderItemNode: ListViewItemNode {
 
     func asyncLayout() -> (_ item: IOSliderItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
         return { [weak self] item, params, neighbors in
-            let height: CGFloat = 84.0
+            let fontSize = item.usesInsetGroupedLayout ? item.presentationData.fontSize.itemListBaseFontSize : 17.0
+            let labelHeight = max(22.0, ceil(fontSize * 1.25))
+            let height = labelHeight + 62.0
             let contentSize = CGSize(width: params.width, height: height)
             let insets = itemListNeighborsGroupedInsets(neighbors, params)
             let layout = ListViewItemNodeLayout(contentSize: contentSize, insets: insets)
@@ -2604,6 +2460,12 @@ private final class IOSliderItemNode: ListViewItemNode {
                 }
                 self.topStripeNode.frame = CGRect(x: 0.0, y: 0.0, width: params.width, height: separatorHeight)
                 self.bottomStripeNode.frame = CGRect(x: 0.0, y: height - separatorHeight, width: params.width, height: separatorHeight)
+                if item.usesInsetGroupedLayout {
+                    self.topStripeNode.isHidden = true
+                    ioApplyChatsBlockLayout(theme: theme, params: params, height: height, neighbors: neighbors, background: self.backgroundNode, corners: self.cornersNode, separator: self.bottomStripeNode)
+                } else {
+                    self.cornersNode.image = nil
+                }
 
                 let sideInset: CGFloat = 16.0 + params.leftInset
                 let rightInset: CGFloat = 16.0 + params.rightInset
@@ -2611,8 +2473,12 @@ private final class IOSliderItemNode: ListViewItemNode {
 
                 self.titleLabel.textColor = theme.list.itemPrimaryTextColor
                 self.titleLabel.text = item.title
+                self.titleLabel.font = Font.regular(fontSize)
                 self.valueLabel.textColor = theme.list.itemSecondaryTextColor
                 self.valueLabel.text = item.valueText
+                self.valueLabel.font = Font.regular(fontSize - 1.0)
+                self.slider.accessibilityLabel = item.title
+                self.slider.accessibilityValue = item.valueText
                 self.slider.minimumTrackTintColor = theme.list.itemAccentColor
                 self.slider.minimumValue = item.minimumValue
                 self.slider.maximumValue = item.maximumValue
@@ -2620,10 +2486,10 @@ private final class IOSliderItemNode: ListViewItemNode {
                     self.slider.value = item.value
                 }
 
-                let valueSize = self.valueLabel.sizeThatFits(CGSize(width: 140.0, height: 30.0))
-                self.valueLabel.frame = CGRect(x: params.width - rightInset - valueSize.width, y: 12.0, width: valueSize.width, height: 22.0)
-                self.titleLabel.frame = CGRect(x: sideInset, y: 12.0, width: innerWidth - valueSize.width - 8.0, height: 22.0)
-                self.slider.frame = CGRect(x: sideInset, y: 42.0, width: innerWidth, height: 32.0)
+                let valueSize = self.valueLabel.sizeThatFits(CGSize(width: 140.0, height: labelHeight))
+                self.valueLabel.frame = CGRect(x: params.width - rightInset - valueSize.width, y: 12.0, width: valueSize.width, height: labelHeight)
+                self.titleLabel.frame = CGRect(x: sideInset, y: 12.0, width: max(0.0, innerWidth - valueSize.width - 8.0), height: labelHeight)
+                self.slider.frame = CGRect(x: sideInset, y: height - 42.0, width: max(0.0, innerWidth), height: 32.0)
             })
         }
     }
@@ -2637,208 +2503,22 @@ private func ioTintedSymbolIcon(_ name: String, color: UIColor) -> UIImage? {
     return UIImage(systemName: name, withConfiguration: config)?.withTintColor(color, renderingMode: .alwaysOriginal)
 }
 
-private final class IOStickerShapePickerItem: ListViewItem, ItemListItem {
-    let presentationData: ItemListPresentationData
-    let sectionId: ItemListSectionId
-    let style: ItemListStyle = .blocks
-    let selectedShape: Int32
-    let updated: (Int32) -> Void
-
-    init(
-        presentationData: ItemListPresentationData,
-        sectionId: ItemListSectionId,
-        selectedShape: Int32,
-        updated: @escaping (Int32) -> Void
-    ) {
-        self.presentationData = presentationData
-        self.sectionId = sectionId
-        self.selectedShape = selectedShape
-        self.updated = updated
-    }
-
-    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
-        async {
-            let node = IOStickerShapePickerItemNode()
-            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
-            node.contentSize = layout.contentSize
-            node.insets = layout.insets
-            Queue.mainQueue().async {
-                completion(node, {
-                    return (nil, { _ in apply() })
-                })
-            }
-        }
-    }
-
-    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
-        Queue.mainQueue().async {
-            if let nodeValue = node() as? IOStickerShapePickerItemNode {
-                let (layout, apply) = nodeValue.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
-                completion(layout, { _ in
-                    apply()
-                })
-            }
-        }
-    }
-
-    var selectable: Bool { return false }
-}
-
-private final class IOStickerShapePickerItemNode: ListViewItemNode {
-    private let backgroundNode = ASDisplayNode()
-    private let topStripeNode = ASDisplayNode()
-    private let bottomStripeNode = ASDisplayNode()
-    private let titleLabel = UILabel()
-    private var optionButtons: [UIButton] = []
-    private var shapePreviews: [UIView] = []
-    private var optionLabels: [UILabel] = []
-    private var item: IOStickerShapePickerItem?
-
-    private let options: [(Int32, String)] = [
-        (0, "Default"),
-        (1, "Square"),
-        (2, "Rounded"),
-        (3, "Bubble")
-    ]
-
-    init() {
-        self.backgroundNode.isLayerBacked = true
-        self.topStripeNode.isLayerBacked = true
-        self.bottomStripeNode.isLayerBacked = true
-        super.init(layerBacked: false)
-        self.addSubnode(self.backgroundNode)
-        self.addSubnode(self.topStripeNode)
-        self.addSubnode(self.bottomStripeNode)
-    }
-
-    override func didLoad() {
-        super.didLoad()
-        self.titleLabel.font = Font.regular(16.0)
-        self.titleLabel.text = "Sticker Shape"
-        self.view.addSubview(self.titleLabel)
-
-        for (index, option) in self.options.enumerated() {
-            let button = UIButton(type: .system)
-            button.tag = Int(option.0)
-            button.layer.cornerRadius = 12.0
-            button.layer.borderWidth = 1.5
-            button.addTarget(self, action: #selector(self.optionTapped(_:)), for: .touchUpInside)
-
-            let preview = UIView()
-            preview.isUserInteractionEnabled = false
-            preview.clipsToBounds = true
-
-            let label = UILabel()
-            label.font = Font.medium(11.0)
-            label.textAlignment = .center
-            label.text = option.1
-            label.isUserInteractionEnabled = false
-
-            button.addSubview(preview)
-            button.addSubview(label)
-            self.view.addSubview(button)
-
-            self.optionButtons.append(button)
-            self.shapePreviews.append(preview)
-            self.optionLabels.append(label)
-            let _ = index
-        }
-    }
-
-    @objc private func optionTapped(_ sender: UIButton) {
-        self.item?.updated(Int32(sender.tag))
-    }
-
-    func asyncLayout() -> (_ item: IOStickerShapePickerItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
-        return { [weak self] item, params, neighbors in
-            let height: CGFloat = 122.0
-            let contentSize = CGSize(width: params.width, height: height)
-            let insets = itemListNeighborsGroupedInsets(neighbors, params)
-            let layout = ListViewItemNodeLayout(contentSize: contentSize, insets: insets)
-            return (layout, {
-                guard let self else { return }
-                self.item = item
-                let theme = item.presentationData.theme
-                self.backgroundNode.backgroundColor = theme.list.itemBlocksBackgroundColor
-                self.topStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.bottomStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.backgroundNode.frame = CGRect(origin: .zero, size: contentSize)
-
-                let separatorHeight = UIScreenPixel
-                if case .none = neighbors.top {
-                    self.topStripeNode.isHidden = false
-                } else {
-                    self.topStripeNode.isHidden = true
-                }
-                if case .none = neighbors.bottom {
-                    self.bottomStripeNode.isHidden = false
-                } else {
-                    self.bottomStripeNode.isHidden = true
-                }
-                self.topStripeNode.frame = CGRect(x: 0.0, y: 0.0, width: params.width, height: separatorHeight)
-                self.bottomStripeNode.frame = CGRect(x: 0.0, y: height - separatorHeight, width: params.width, height: separatorHeight)
-
-                let sideInset: CGFloat = 16.0 + params.leftInset
-                let rightInset: CGFloat = 16.0 + params.rightInset
-                let innerWidth = params.width - sideInset - rightInset
-
-                self.titleLabel.textColor = theme.list.itemPrimaryTextColor
-                self.titleLabel.frame = CGRect(x: sideInset, y: 12.0, width: innerWidth, height: 20.0)
-
-                let spacing: CGFloat = 8.0
-                let count = CGFloat(self.optionButtons.count)
-                let cardWidth = floor((innerWidth - spacing * (count - 1.0)) / count)
-                let cardHeight: CGFloat = 70.0
-                let cardY: CGFloat = 40.0
-
-                for (idx, button) in self.optionButtons.enumerated() {
-                    let shapeId = self.options[idx].0
-                    let isSelected = item.selectedShape == shapeId
-                    let x = sideInset + CGFloat(idx) * (cardWidth + spacing)
-                    button.frame = CGRect(x: x, y: cardY, width: cardWidth, height: cardHeight)
-                    button.backgroundColor = isSelected ? theme.list.itemAccentColor.withAlphaComponent(0.12) : theme.list.itemSecondaryTextColor.withAlphaComponent(0.08)
-                    button.layer.borderColor = (isSelected ? theme.list.itemAccentColor : UIColor.clear).cgColor
-
-                    let preview = self.shapePreviews[idx]
-                    let previewSize: CGFloat = 34.0
-                    preview.frame = CGRect(x: floor((cardWidth - previewSize) / 2.0), y: 9.0, width: previewSize, height: previewSize)
-                    preview.backgroundColor = isSelected ? theme.list.itemAccentColor.withAlphaComponent(0.35) : theme.list.itemSecondaryTextColor.withAlphaComponent(0.25)
-                    switch shapeId {
-                    case 1:
-                        preview.layer.cornerRadius = 0.0
-                        preview.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                    case 2:
-                        preview.layer.cornerRadius = 10.0
-                        preview.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                    case 3:
-                        preview.layer.cornerRadius = 12.0
-                        preview.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner]
-                    default:
-                        preview.layer.cornerRadius = previewSize / 2.0
-                        preview.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                    }
-
-                    let label = self.optionLabels[idx]
-                    label.textColor = isSelected ? theme.list.itemAccentColor : theme.list.itemSecondaryTextColor
-                    label.frame = CGRect(x: 2.0, y: 48.0, width: cardWidth - 4.0, height: 15.0)
-                }
-            })
-        }
-    }
-}
-
 private final class IOStickerPreviewItem: ListViewItem, ItemListItem {
     let presentationData: ItemListPresentationData
     let sectionId: ItemListSectionId
     let style: ItemListStyle = .blocks
     let sizePercent: Int32
-    let shape: Int32
+    let shape: IOStickerShape
+    let bubbleCorners: PresentationChatBubbleCorners
+    let hasWallpaper: Bool
 
-    init(presentationData: ItemListPresentationData, sectionId: ItemListSectionId, sizePercent: Int32, shape: Int32) {
+    init(presentationData: ItemListPresentationData, sectionId: ItemListSectionId, sizePercent: Int32, shape: IOStickerShape, bubbleCorners: PresentationChatBubbleCorners, hasWallpaper: Bool) {
         self.presentationData = presentationData
         self.sectionId = sectionId
         self.sizePercent = sizePercent
         self.shape = shape
+        self.bubbleCorners = bubbleCorners
+        self.hasWallpaper = hasWallpaper
     }
 
     func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
@@ -2867,8 +2547,8 @@ private final class IOStickerPreviewItem: ListViewItem, ItemListItem {
 
 private final class IOStickerPreviewItemNode: ListViewItemNode {
     private let backgroundNode = ASDisplayNode()
-    private let topStripeNode = ASDisplayNode()
     private let bottomStripeNode = ASDisplayNode()
+    private let cornersNode = ASImageNode()
     private let canvasView = UIView()
     private let stickerBox = UIView()
     private let stickerEmojiLabel = UILabel()
@@ -2881,21 +2561,22 @@ private final class IOStickerPreviewItemNode: ListViewItemNode {
 
     init() {
         self.backgroundNode.isLayerBacked = true
-        self.topStripeNode.isLayerBacked = true
         self.bottomStripeNode.isLayerBacked = true
+        self.cornersNode.isLayerBacked = true
+        self.cornersNode.displaysAsynchronously = false
         super.init(layerBacked: false)
         self.addSubnode(self.backgroundNode)
-        self.addSubnode(self.topStripeNode)
         self.addSubnode(self.bottomStripeNode)
+        self.addSubnode(self.cornersNode)
     }
 
     override func didLoad() {
         super.didLoad()
         self.canvasView.layer.cornerRadius = 14.0
         self.canvasView.clipsToBounds = true
+        self.canvasView.accessibilityElementsHidden = true
         self.view.addSubview(self.canvasView)
 
-        self.stickerBox.clipsToBounds = true
         self.stickerEmojiLabel.text = "🐱"
         self.stickerEmojiLabel.textAlignment = .center
         self.stickerBox.addSubview(self.stickerEmojiLabel)
@@ -2915,7 +2596,6 @@ private final class IOStickerPreviewItemNode: ListViewItemNode {
         self.replyAuthorLabel.font = Font.semibold(12.0)
         self.replyAuthorLabel.text = "iOGram"
         self.replyTextLabel.font = Font.regular(13.5)
-        self.replyTextLabel.text = "woah, so cute!   22:14:05"
         self.replyBubble.addSubview(self.replyAccentBar)
         self.replyBubble.addSubview(self.replyAuthorLabel)
         self.replyBubble.addSubview(self.replyTextLabel)
@@ -2931,44 +2611,23 @@ private final class IOStickerPreviewItemNode: ListViewItemNode {
             return (layout, {
                 guard let self else { return }
                 let theme = item.presentationData.theme
-                self.backgroundNode.backgroundColor = theme.list.itemBlocksBackgroundColor
-                self.topStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.bottomStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.backgroundNode.frame = CGRect(origin: .zero, size: contentSize)
-
-                let separatorHeight = UIScreenPixel
-                if case .none = neighbors.top { self.topStripeNode.isHidden = false } else { self.topStripeNode.isHidden = true }
-                if case .none = neighbors.bottom { self.bottomStripeNode.isHidden = false } else { self.bottomStripeNode.isHidden = true }
-                self.topStripeNode.frame = CGRect(x: 0.0, y: 0.0, width: params.width, height: separatorHeight)
-                self.bottomStripeNode.frame = CGRect(x: 0.0, y: height - separatorHeight, width: params.width, height: separatorHeight)
+                ioApplyChatsBlockLayout(theme: theme, params: params, height: height, neighbors: neighbors, background: self.backgroundNode, corners: self.cornersNode, separator: self.bottomStripeNode)
 
                 let sideInset: CGFloat = 14.0 + params.leftInset
                 let rightInset: CGFloat = 14.0 + params.rightInset
-                let canvasW = params.width - sideInset - rightInset
+                let canvasW = max(0.0, params.width - sideInset - rightInset)
                 self.canvasView.frame = CGRect(x: sideInset, y: 10.0, width: canvasW, height: height - 20.0)
                 self.canvasView.backgroundColor = theme.list.plainBackgroundColor
 
                 let scale = CGFloat(max(50, min(140, item.sizePercent))) / 100.0
                 let boxSize = floor(96.0 * (0.72 + 0.28 * scale))
                 self.stickerBox.frame = CGRect(x: canvasW - boxSize - 14.0, y: 12.0, width: boxSize, height: boxSize)
-                self.stickerBox.backgroundColor = theme.list.itemAccentColor.withAlphaComponent(0.18)
+                let style = item.shape.containerStyle(theme: theme, incoming: false, hasWallpaper: item.hasWallpaper, messageCornerRadius: item.bubbleCorners.mainRadius)
+                self.stickerBox.backgroundColor = style.fill
+                self.stickerBox.layer.cornerRadius = style.cornerRadius
+                self.stickerBox.clipsToBounds = style.fill != nil
                 self.stickerEmojiLabel.font = Font.regular(floor(boxSize * 0.52))
                 self.stickerEmojiLabel.frame = self.stickerBox.bounds
-
-                switch item.shape {
-                case 1:
-                    self.stickerBox.layer.cornerRadius = 0.0
-                    self.stickerBox.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                case 2:
-                    self.stickerBox.layer.cornerRadius = 16.0
-                    self.stickerBox.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                case 3:
-                    self.stickerBox.layer.cornerRadius = 18.0
-                    self.stickerBox.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner]
-                default:
-                    self.stickerBox.layer.cornerRadius = 12.0
-                    self.stickerBox.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                }
 
                 self.timePillView.frame = CGRect(x: boxSize - 74.0, y: boxSize - 22.0, width: 68.0, height: 17.0)
                 self.timeLabel.frame = self.timePillView.bounds
@@ -2981,6 +2640,7 @@ private final class IOStickerPreviewItemNode: ListViewItemNode {
                 self.replyAuthorLabel.textColor = theme.list.itemAccentColor
                 self.replyAuthorLabel.frame = CGRect(x: 18.0, y: 5.0, width: bubbleW - 28.0, height: 15.0)
                 self.replyTextLabel.textColor = theme.chat.message.incoming.primaryTextColor
+                self.replyTextLabel.text = item.presentationData.strings.IO_Chats_StickerPreviewReply
                 self.replyTextLabel.frame = CGRect(x: 10.0, y: 22.0, width: bubbleW - 20.0, height: 17.0)
             })
         }
@@ -3027,8 +2687,8 @@ private final class IOGesturePreviewItem: ListViewItem, ItemListItem {
 
 private final class IOGesturePreviewItemNode: ListViewItemNode {
     private let backgroundNode = ASDisplayNode()
-    private let topStripeNode = ASDisplayNode()
     private let bottomStripeNode = ASDisplayNode()
+    private let cornersNode = ASImageNode()
     private let leftBubble = UIView()
     private let rightBubble = UIView()
     private let leftIconView = UIImageView()
@@ -3036,12 +2696,13 @@ private final class IOGesturePreviewItemNode: ListViewItemNode {
 
     init() {
         self.backgroundNode.isLayerBacked = true
-        self.topStripeNode.isLayerBacked = true
         self.bottomStripeNode.isLayerBacked = true
+        self.cornersNode.isLayerBacked = true
+        self.cornersNode.displaysAsynchronously = false
         super.init(layerBacked: false)
         self.addSubnode(self.backgroundNode)
-        self.addSubnode(self.topStripeNode)
         self.addSubnode(self.bottomStripeNode)
+        self.addSubnode(self.cornersNode)
     }
 
     override func didLoad() {
@@ -3078,16 +2739,7 @@ private final class IOGesturePreviewItemNode: ListViewItemNode {
             return (layout, {
                 guard let self else { return }
                 let theme = item.presentationData.theme
-                self.backgroundNode.backgroundColor = theme.list.itemBlocksBackgroundColor
-                self.topStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.bottomStripeNode.backgroundColor = theme.list.itemBlocksSeparatorColor
-                self.backgroundNode.frame = CGRect(origin: .zero, size: contentSize)
-
-                let separatorHeight = UIScreenPixel
-                if case .none = neighbors.top { self.topStripeNode.isHidden = false } else { self.topStripeNode.isHidden = true }
-                if case .none = neighbors.bottom { self.bottomStripeNode.isHidden = false } else { self.bottomStripeNode.isHidden = true }
-                self.topStripeNode.frame = CGRect(x: 0.0, y: 0.0, width: params.width, height: separatorHeight)
-                self.bottomStripeNode.frame = CGRect(x: 0.0, y: height - separatorHeight, width: params.width, height: separatorHeight)
+                ioApplyChatsBlockLayout(theme: theme, params: params, height: height, neighbors: neighbors, background: self.backgroundNode, corners: self.cornersNode, separator: self.bottomStripeNode)
 
                 let sideInset: CGFloat = 16.0 + params.leftInset
                 let rightInset: CGFloat = 16.0 + params.rightInset

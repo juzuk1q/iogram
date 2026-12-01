@@ -121,9 +121,9 @@ private func newsExpandedPostParts(messages: [EngineMessage]) -> (bubble: [Engin
 /// (`newsCollapsedTextEntities`), so the cut is drawn exactly as the start of the whole text. The entities attribute
 /// stays even when no entity is left: what the bubble detects on its own (phone numbers) depends on it, and the cut
 /// must show what the whole text shows.
-private func newsBubbleMessage(_ message: EngineMessage, cutLength: Int?, keepsChatMetadata: Bool = false) -> EngineMessage {
+private func newsBubbleMessage(_ message: EngineMessage, cutLength: Int?) -> EngineMessage {
     var attributes = message.attributes.filter { attribute in
-        if !keepsChatMetadata && (attribute is ReactionsMessageAttribute || attribute is ReplyThreadMessageAttribute) {
+        if attribute is ReactionsMessageAttribute || attribute is ReplyThreadMessageAttribute {
             return false
         }
         return true
@@ -137,19 +137,6 @@ private func newsBubbleMessage(_ message: EngineMessage, cutLength: Int?, keepsC
         result = result.withUpdatedText(text.substring(to: min(cutLength, text.length)) + "…")
     }
     return EngineMessage(result.withUpdatedAttributes(attributes))
-}
-
-/// Shortens long text/captions without removing the album, link previews, reactions or reply thread.
-public func newsFeedCollapsedChatPost(messages: [EngineMessage], presentationData: PresentationData, width: CGFloat) -> [EngineMessage]? {
-    var hasCut = false
-    let clipped = messages.map { message in
-        guard !message.text.isEmpty, let cut = newsCollapsedCut(message, presentationData: presentationData, width: width) else {
-            return message
-        }
-        hasCut = true
-        return newsBubbleMessage(message, cutLength: cut.length, keepsChatMetadata: true)
-    }
-    return hasCut ? clipped : nil
 }
 
 /// A collapsed message split around Show more: its cut text without the link preview, and the preview on its own,

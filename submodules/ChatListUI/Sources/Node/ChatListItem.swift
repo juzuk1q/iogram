@@ -3812,7 +3812,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             }
                             if let exteraBadge = peer.ioExteraBadge {
                                 resolvedExteraBadge = exteraBadge
-                                currentExteraBadgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
+                                currentExteraBadgeContent = .ioExteraBadge(exteraBadge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, accent: item.presentationData.theme.list.itemAccentColor, dark: item.presentationData.theme.overallDarkAppearance)
                             }
                         }
                     default:
@@ -3847,7 +3847,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                     }
                     if let exteraBadge = peer.ioExteraBadge {
                         resolvedExteraBadge = exteraBadge
-                        currentExteraBadgeContent = .animation(content: .customEmoji(fileId: exteraBadge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
+                        currentExteraBadgeContent = .ioExteraBadge(exteraBadge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, accent: item.presentationData.theme.list.itemAccentColor, dark: item.presentationData.theme.overallDarkAppearance)
                     }
                 }
             }
@@ -5559,8 +5559,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                             isVisibleForAnimations: strongSelf.visibilityStatus,
                             useSharedAnimation: true,
                             action: item.editing ? nil : { [weak strongSelf, context = item.context] in
-                                guard let badge = strongSelf?.displayedExteraBadge else { return }
-                                context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                                guard let badge = strongSelf?.displayedExteraBadge, let sourceView = strongSelf?.exteraBadgeView else { return }
+                                context.sharedContext.presentIOExteraBadge(context: context, badge: badge, sourceView: sourceView)
                             },
                             tag: item.editing ? nil : item.context
                         )

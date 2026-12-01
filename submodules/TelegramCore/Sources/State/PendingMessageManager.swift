@@ -1525,10 +1525,13 @@ public final class PendingMessageManager {
                             
                             if errorText.hasPrefix("FILEREF_INVALID") || errorText.hasPrefix("FILE_REFERENCE_") {
                                 var selectiveIndices: [Int]?
-                                if errorText.hasPrefix("FILE_REFERENCE_") && errorText.hasSuffix("_EXPIRED") {
-                                    if let value = Int(errorText[errorText.index(errorText.startIndex, offsetBy: "FILE_REFERENCE_".count)..<errorText.index(errorText.endIndex, offsetBy: -"_EXPIRED".count)]) {
-                                        selectiveIndices = [value]
-                                    }
+                                let prefix = "FILE_REFERENCE_"
+                                let suffix = "_EXPIRED"
+                                if errorText.hasPrefix(prefix), errorText.hasSuffix(suffix),
+                                   errorText.count > prefix.count + suffix.count,
+                                   let index = Int(errorText.dropFirst(prefix.count).dropLast(suffix.count)),
+                                   messages.indices.contains(index) {
+                                    selectiveIndices = [index]
                                 }
                                 
                                 if let selectiveIndices {

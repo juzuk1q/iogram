@@ -97,6 +97,7 @@ public final class EmojiStatusComponent: Component {
         case animation(content: AnimationContent, size: CGSize, placeholderColor: UIColor, themeColor: UIColor?, loopMode: LoopMode)
         case topic(title: String, color: Int32, size: CGSize)
         case image(image: UIImage?, tintColor: UIColor?)
+        case arrowBadge(colorRGB: UInt32, dark: Bool, appearance: IOArrowBadgeGlyph.Appearance)
     }
     
     public let postbox: Postbox
@@ -282,6 +283,7 @@ public final class EmojiStatusComponent: Component {
         
         private var iconLayer: SimpleLayer?
         private var iconLayerImage: UIImage?
+        private var arrowBadgeView: IOArrowBadgeGlyph.View?
         
         private var animationLayer: InlineStickerItemLayer?
         private var lottieAnimationView: AnimationView?
@@ -367,7 +369,7 @@ public final class EmojiStatusComponent: Component {
             //let previousContent = self.component?.content
             if self.component?.content != component.content {
                 switch component.content {
-                case .none:
+                case .none, .arrowBadge:
                     iconImage = nil
                 case let .premium(color):
                     iconTintColor = color
@@ -697,6 +699,24 @@ public final class EmojiStatusComponent: Component {
                 }
             }
             
+            let arrowSide = min(availableSize.width, availableSize.height)
+            if case let .arrowBadge(colorRGB, dark, appearance) = component.content, arrowSide > 0.0 {
+                let badgeView: IOArrowBadgeGlyph.View
+                if let current = self.arrowBadgeView {
+                    badgeView = current
+                } else {
+                    badgeView = IOArrowBadgeGlyph.View(frame: .zero)
+                    self.arrowBadgeView = badgeView
+                    self.addSubview(badgeView)
+                }
+                size = CGSize(width: arrowSide, height: arrowSide)
+                badgeView.frame = CGRect(origin: .zero, size: size)
+                badgeView.update(side: arrowSide, colorRGB: colorRGB, dark: dark, appearance: appearance, canAnimate: component.isVisibleForAnimations)
+            } else if let badgeView = self.arrowBadgeView {
+                badgeView.removeFromSuperview()
+                self.arrowBadgeView = nil
+            }
+
             return size
         }
     }

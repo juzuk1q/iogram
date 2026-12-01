@@ -2,6 +2,17 @@ import Foundation
 import Postbox
 import SwiftSignalKit
 
+public enum IOStickerShape: Int32, CaseIterable, Sendable {
+    case `default` = 0
+    case rounded = 2
+    case message = 3
+
+    public init(storedValue: Int32) {
+        // The retired Square mode (1) and unknown values resolve to Default.
+        self = Self(rawValue: storedValue) ?? .default
+    }
+}
+
 public struct IOCoreConfig: Equatable {
     public var saveDeletedMessages: Bool
     public var saveMessagesHistory: Bool
@@ -21,8 +32,6 @@ public struct IOCoreConfig: Equatable {
     public var hidePhoneNumber: Bool
     public var downloadSpeedBoost: Int32
     public var uploadSpeedBoost: Bool
-    public var avatarCornerRadiusPercent: Int32
-    public var singleCornerRadius: Bool
     public var showForwardCount: Bool
     public var stickerSizePercent: Int32
     public var hideKeyboardOnScroll: Bool
@@ -70,8 +79,6 @@ public struct IOCoreConfig: Equatable {
         hidePhoneNumber: false,
         downloadSpeedBoost: 0,
         uploadSpeedBoost: false,
-        avatarCornerRadiusPercent: -1,
-        singleCornerRadius: false,
         showForwardCount: false,
         stickerSizePercent: 100,
         hideKeyboardOnScroll: false,
@@ -118,8 +125,6 @@ public struct IOCoreConfig: Equatable {
         hidePhoneNumber: Bool = false,
         downloadSpeedBoost: Int32 = 0,
         uploadSpeedBoost: Bool = false,
-        avatarCornerRadiusPercent: Int32 = -1,
-        singleCornerRadius: Bool = false,
         showForwardCount: Bool = false,
         stickerSizePercent: Int32 = 100,
         hideKeyboardOnScroll: Bool = false,
@@ -164,8 +169,6 @@ public struct IOCoreConfig: Equatable {
         self.hidePhoneNumber = hidePhoneNumber
         self.downloadSpeedBoost = downloadSpeedBoost
         self.uploadSpeedBoost = uploadSpeedBoost
-        self.avatarCornerRadiusPercent = avatarCornerRadiusPercent
-        self.singleCornerRadius = singleCornerRadius
         self.showForwardCount = showForwardCount
         self.stickerSizePercent = stickerSizePercent
         self.hideKeyboardOnScroll = hideKeyboardOnScroll
@@ -189,7 +192,7 @@ public struct IOCoreConfig: Equatable {
         self.askRoundVideoCameraBeforeRecording = askRoundVideoCameraBeforeRecording
         self.roundVideoMaxZoomMode = roundVideoMaxZoomMode
         self.showContactsTab = showContactsTab
-        self.stickerShape = stickerShape
+        self.stickerShape = IOStickerShape(storedValue: stickerShape).rawValue
         self.showTranslateInMenu = showTranslateInMenu
     }
 

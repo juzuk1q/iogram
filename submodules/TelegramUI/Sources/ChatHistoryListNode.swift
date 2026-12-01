@@ -4309,28 +4309,30 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         self.currentDeleteAnimationCorrelationIds.formUnion(expiredMessageStableIds)
         
         var appliedDeleteAnimationCorrelationIds = Set<UInt32>()
-        if !self.currentDeleteAnimationCorrelationIds.isEmpty && self.allowDustEffect {
-            var foundItemNodes: [ChatMessageItemView] = []
+        if !self.currentDeleteAnimationCorrelationIds.isEmpty {
+            let allowsDust = self.allowDustEffect && !ProcessInfo.processInfo.isLowPowerModeEnabled && !UIAccessibility.isReduceMotionEnabled
+            var foundItemNodes: [(node: ChatMessageItemView, frame: CGRect, stableIds: [UInt32])] = []
             self.forEachItemNode { itemNode in
-                if let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item {
-                    for (message, _) in item.content {
-                        if let itemNode = itemNode as? ChatMessageBubbleItemNode {
-                            if itemNode.isServiceLikeMessage() {
-                                continue
-                            }
-                        }
-                        
-                        if self.currentDeleteAnimationCorrelationIds.contains(message.stableId) {
-                            appliedDeleteAnimationCorrelationIds.insert(message.stableId)
-                            self.currentDeleteAnimationCorrelationIds.remove(message.stableId)
-                            foundItemNodes.append(itemNode)
-                        }
+                guard let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item else { return }
+                var stableIds: [UInt32] = []
+                for (message, _) in item.content {
+                    if let id = self.currentDeleteAnimationCorrelationIds.remove(message.stableId) {
+                        stableIds.append(id)
                     }
                 }
+                guard allowsDust, !stableIds.isEmpty else { return }
+                if let bubble = itemNode as? ChatMessageBubbleItemNode, bubble.isServiceLikeMessage() { return }
+
+                let frame = itemNode.contentFrame()
+                // Skip expensive snapshots; leave the row to the list's regular removal animation.
+                guard frame.height <= 420.0, frame.width * frame.height <= 100_000.0,
+                      self.bounds.intersects(itemNode.layer.convert(frame, to: self.layer)) else { return }
+                foundItemNodes.append((itemNode, frame, stableIds))
             }
-            if !foundItemNodes.isEmpty && foundItemNodes.allSatisfy({ $0.bounds.height <= 1800.0 }) {
-                if self.dustEffectLayer == nil {
-                    let dustEffectLayer = DustEffectLayer()
+            if !foundItemNodes.isEmpty {
+                let needsLayer = self.dustEffectLayer == nil
+                let dustEffectLayer = self.dustEffectLayer ?? DustEffectLayer(particleSpacing: 2.0, maximumParticleCount: 24_000, renderScale: 1.5)
+                if needsLayer {
                     dustEffectLayer.position = self.bounds.center
                     dustEffectLayer.bounds = CGRect(origin: CGPoint(), size: self.bounds.size)
                     self.dustEffectLayer = dustEffectLayer
@@ -4347,23 +4349,17 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                         self.dustEffectLayer = nil
                     }
                 }
-                if let dustEffectLayer = self.dustEffectLayer {
-                    for itemNode in foundItemNodes {
-                        guard let (image, subFrame) = itemNode.makeContentSnapshot() else {
-                            continue
-                        }
-                        let itemFrame = itemNode.layer.convert(subFrame, to: dustEffectLayer)
-                        dustEffectLayer.addItem(frame: itemFrame, image: image)
-                        itemNode.isHidden = true
-                    }
+                for (node, frame, stableIds) in foundItemNodes {
+                    guard dustEffectLayer.canAddItem(size: frame.size), let (image, subFrame) = node.makeContentSnapshot() else { continue }
+                    let itemFrame = node.layer.convert(subFrame, to: dustEffectLayer)
+                    guard dustEffectLayer.addItem(frame: itemFrame, image: image) else { continue }
+                    appliedDeleteAnimationCorrelationIds.formUnion(stableIds)
+                    node.isHidden = true
                 }
-            } else {
-                // The batch is not eligible for the dust effect (empty, or a found item is too tall to snapshot).
-                // The ids were tentatively marked applied above, which would give them the custom 0.8s delete
-                // duration (getCustomItemDeleteAnimationDuration) WITHOUT any dust — a slow, dust-less collapse
-                // with the item never hidden. Drop them so they fall back to the default list delete animation.
-                // They stay consumed from currentDeleteAnimationCorrelationIds, so they are not re-processed.
-                appliedDeleteAnimationCorrelationIds.removeAll()
+                if needsLayer && appliedDeleteAnimationCorrelationIds.isEmpty {
+                    dustEffectLayer.removeFromSuperlayer()
+                    self.dustEffectLayer = nil
+                }
             }
         }
         

@@ -224,6 +224,34 @@ final class ReenqueuedMessageAttributesTests: XCTestCase {
         XCTAssertEqual(self.kinds(resent), self.kinds(failed))
     }
 
+    func testCopyOfLocalMediaKeepsItsAttachmentsAndGroupsTheAlbum() {
+        let photo = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: 1), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
+        let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 2), partialReference: nil, resource: LocalFileMediaResource(fileId: 2), previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "video/mp4", size: nil, attributes: [], alternativeRepresentations: [])
+        let sources: [Media] = [photo, file]
+        let sourceAlbum: Int64 = 10
+        var albumKeys: [Int64: Int64] = [:]
+        var groupingKeys: [Int64] = []
+
+        for (index, media) in sources.enumerated() {
+            let id = MessageId(peerId: self.channelId(42), namespace: Namespaces.Message.Local, id: Int32(index + 1))
+            let source = Message(stableId: UInt32(index + 1), stableVersion: 0, id: id, globallyUniqueId: nil, groupingKey: sourceAlbum, groupInfo: nil, threadId: nil, timestamp: 100, flags: [], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: nil, text: "caption", attributes: [TextEntitiesMessageAttribute(entities: [])], media: [media], peers: SimpleDictionary(), associatedMessages: SimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+            let options = ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: true)
+            let copy = forwardedMessageCopy(source: source, threadId: nil, grouping: .auto, attributes: [options], replyTo: nil, correlationId: 7, albumKeys: &albumKeys)
+            guard case let .message(text, attributes, _, mediaReference, _, _, _, groupingKey?, correlationId, _) = copy else {
+                XCTFail("Expected a new message in the copied album")
+                return
+            }
+            XCTAssertEqual(mediaReference, AnyMediaReference.standalone(media: media))
+            XCTAssertEqual(correlationId, 7)
+            XCTAssertTrue(text.isEmpty)
+            XCTAssertFalse(attributes.contains { $0 is TextEntitiesMessageAttribute })
+            groupingKeys.append(groupingKey)
+        }
+
+        XCTAssertEqual(groupingKeys.first, groupingKeys.last)
+        XCTAssertNotEqual(groupingKeys.first, sourceAlbum)
+    }
+
     func testAForwardedAlbumStaysOneAlbumOfItsOwn() {
         var generatedKeys: [Int64: Int64] = [:]
         let sourceAlbum: Int64 = 1

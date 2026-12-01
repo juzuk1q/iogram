@@ -39,6 +39,7 @@ import ChatControllerInteraction
 import ChatPresentationInterfaceState
 import StorageUsageScreen
 import DebugSettingsUI
+import ArrowBadgeUI
 import MediaPickerUI
 import ChatMediaEditorScreen
 import Photos
@@ -62,6 +63,7 @@ import NewsScreen
 import ChatQrCodeScreen
 import QrStudioScreen
 import UndoUI
+import TooltipUI
 import ChatMessageNotificationItem
 import ChatbotSetupScreen
 import BusinessLocationSetupScreen
@@ -318,6 +320,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     private var ioBadgesForegroundDisposable: Disposable?
     private weak var ioBadgePresentationController: ViewController?
     private var ioBadgePresentationPending = false
+    private weak var ioArrowBadgeTooltipSourceView: UIView?
+    private var ioArrowBadgeTooltipBadge: IOExteraBadgeResolved?
     
     public var presentGlobalController: (ViewController, Any?) -> Void = { _, _ in }
     public var presentCrossfadeController: () -> Void = {}
@@ -2162,8 +2166,90 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         })
     }
 
-    public func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved) {
-        guard !self.ioBadgePresentationPending, self.ioBadgePresentationController == nil else {
+    public func presentIOExteraBadge(context: AccountContext, badge: IOExteraBadgeResolved, sourceView: UIView) {
+        guard let window = self.mainWindow, !self.ioBadgePresentationPending else {
+            return
+        }
+        if let tooltip = self.ioBadgePresentationController as? TooltipScreen,
+           self.ioArrowBadgeTooltipSourceView === sourceView, self.ioArrowBadgeTooltipBadge == badge {
+            tooltip.activateBodyAction()
+            return
+        }
+        guard self.ioBadgePresentationController == nil else { return }
+        if badge.description == nil {
+            guard sourceView.window != nil, !sourceView.bounds.isEmpty else { return }
+            let sourceRect = sourceView.convert(sourceView.bounds, to: nil)
+            let strings = self.currentPresentationData.with { $0.strings }
+            let title: String
+            switch badge.kind {
+            case .arrow:
+                title = badge.number.map { strings.IO_ArrowBadge_TooltipNumbered(String($0)).string } ?? strings.IO_ArrowBadge_Tooltip
+            case .rosetteOfficial:
+                title = badge.title ?? strings.IO_ArrowBadge_OfficialTitle
+            case .standard, .custom:
+                if let badgeTitle = badge.title {
+                    title = badgeTitle
+                } else {
+                    switch badge.status {
+                    case .developer:
+                        title = strings.IO_ExteraBadge_DeveloperTitle
+                    case .supporter:
+                        title = badge.number.map { strings.IO_ExteraBadge_SupporterNumbered(String($0)).string } ?? strings.IO_ExteraBadge_SupporterTitle
+                    case .default, .other:
+                        title = badge.number.map { strings.IO_ExteraBadge_Numbered(String($0)).string } ?? strings.IO_ExteraBadge_Title
+                    }
+                }
+            }
+            let font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: UIFont.systemFont(ofSize: 15.0, weight: .semibold), compatibleWith: sourceView.traitCollection)
+            let tooltip = TooltipScreen(
+                account: context.account,
+                sharedContext: self,
+                text: .attributedString(text: NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: UIColor.white])),
+                textAlignment: .center,
+                style: .customBlur(UIColor(white: 0.1, alpha: 0.95), 0.0),
+                arrowStyle: .small,
+                location: .point(sourceRect, .bottom),
+                displayDuration: .custom(2.5),
+                cornerRadius: 16.0,
+                contentLayout: TooltipScreen.ContentLayout(insets: UIEdgeInsets(top: 7.0, left: 12.0, bottom: 7.0, right: 12.0), iconSpacing: 0.0),
+                shouldDismissOnTouch: { point, capsule in
+                    if sourceRect.contains(point) {
+                        return .ignore
+                    }
+                    return .dismiss(consume: capsule.contains(point))
+                }
+            )
+            tooltip.respectsReduceMotion = true
+            if badge.kind == .arrow {
+                tooltip.bodyAction = TooltipScreen.Action(title: "\(title). \(strings.IO_ArrowBadge_OpenViewer)", action: { [weak self, weak tooltip, weak sourceView] in
+                    guard let self, let tooltip, self.ioBadgePresentationController === tooltip,
+                          sourceView?.window != nil, let window = self.mainWindow else {
+                        return
+                    }
+                    let presentation = self.currentPresentationData.with { $0 }
+                    MainActor.assumeIsolated {
+                        let viewer = makeIOArrowBadgeViewerController(presentationData: presentation, badgeNumber: badge.number, title: title)
+                        self.ioBadgePresentationController = viewer
+                        window.presentNative(viewer)
+                    }
+                })
+                tooltip.becameDismissed = { [weak self] tooltip in
+                    guard let self, self.ioBadgePresentationController === tooltip else { return }
+                    self.ioArrowBadgeTooltipSourceView = nil
+                    self.ioArrowBadgeTooltipBadge = nil
+                }
+                self.ioArrowBadgeTooltipSourceView = sourceView
+                self.ioArrowBadgeTooltipBadge = badge
+            } else {
+                tooltip.becameDismissed = { [weak self] tooltip in
+                    if self?.ioBadgePresentationController === tooltip {
+                        self?.ioBadgePresentationController = nil
+                    }
+                }
+            }
+            self.ioBadgePresentationController = tooltip
+            window.presentInGlobalOverlay(tooltip)
+            UIAccessibility.post(notification: .announcement, argument: title)
             return
         }
         self.ioBadgePresentationPending = true
@@ -2175,25 +2261,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             self.ioBadgePresentationPending = false
             let presentation = self.currentPresentationData.with { $0 }
             let title = peer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder) ?? badge.tooltipTitle
-            if badge.description != nil && badge.kind != .arrow && badge.number == nil {
-                let controller = IOExteraBadgeDescriptionController(context: context, badge: badge, peerTitle: title)
-                controller.dismissed = { [weak self, weak controller] in
-                    if self?.ioBadgePresentationController === controller {
-                        self?.ioBadgePresentationController = nil
-                    }
+            let controller = IOExteraBadgeDescriptionController(context: context, badge: badge, peerTitle: badge.title ?? title, peer: peer)
+            controller.dismissed = { [weak self, weak controller] in
+                if self?.ioBadgePresentationController === controller {
+                    self?.ioBadgePresentationController = nil
                 }
-                self.ioBadgePresentationController = controller
-                self.mainWindow?.presentInGlobalOverlay(controller)
-            } else {
-                let controller = IOExteraBadgeSheetController(context: context, peerTitle: title, badge: badge, isSelf: badge.peerId == context.account.peerId, presentationData: presentation)
-                controller.dismissed = { [weak self, weak controller] in
-                    if self?.ioBadgePresentationController === controller {
-                        self?.ioBadgePresentationController = nil
-                    }
-                }
-                self.ioBadgePresentationController = controller
-                self.mainWindow?.presentInGlobalOverlay(controller)
             }
+            self.ioBadgePresentationController = controller
+            self.mainWindow?.presentInGlobalOverlay(controller)
         })
     }
 

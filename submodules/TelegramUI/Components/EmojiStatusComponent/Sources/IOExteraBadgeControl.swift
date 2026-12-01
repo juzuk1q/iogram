@@ -4,6 +4,8 @@ import Display
 import ComponentFlow
 import AccountContext
 import TelegramCore
+import TelegramPresentationData
+import SwiftSignalKit
 
 public final class IOExteraBadgeControl: HighlightTrackingButton {
     private let contentView: ComponentHostView<Empty>
@@ -79,12 +81,12 @@ public final class IOExteraBadgeControl: HighlightTrackingButton {
             context: context,
             animationCache: context.animationCache,
             animationRenderer: context.animationRenderer,
-            content: .animation(
-                content: .customEmoji(fileId: badge.documentId),
-                size: pointSize,
+            content: .ioExteraBadge(
+                badge,
+                animationSize: pointSize,
                 placeholderColor: placeholderColor,
-                themeColor: themeColor,
-                loopMode: .forever
+                accent: themeColor,
+                dark: context.sharedContext.currentPresentationData.with { $0.theme.overallDarkAppearance }
             ),
             isVisibleForAnimations: isVisibleForAnimations,
             useSharedAnimation: useSharedAnimation,
@@ -121,7 +123,7 @@ public final class IOExteraBadgeControl: HighlightTrackingButton {
         guard self.isUserInteractionEnabled, let context = self.currentContext, let badge = self.currentBadge else {
             return
         }
-        context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+        context.sharedContext.presentIOExteraBadge(context: context, badge: badge, sourceView: self)
     }
 
     public func reset() {

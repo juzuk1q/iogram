@@ -993,7 +993,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                 }
                 if let badge = item.peer.ioExteraBadge {
                     resolvedExteraBadge = badge
-                    exteraBadge = .animation(content: .customEmoji(fileId: badge.documentId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .forever)
+                    exteraBadge = .ioExteraBadge(badge, animationSize: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, accent: item.presentationData.theme.list.itemAccentColor, dark: item.presentationData.theme.overallDarkAppearance)
                 }
             }
             
@@ -1691,8 +1691,8 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
                             useSharedAnimation: true,
                             action: badgeContext.map { context in
                                 { [weak strongSelf] in
-                                    guard let badge = strongSelf?.displayedExteraBadge else { return }
-                                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge)
+                                    guard let badge = strongSelf?.displayedExteraBadge, let sourceView = strongSelf?.exteraBadgeView else { return }
+                                    context.sharedContext.presentIOExteraBadge(context: context, badge: badge, sourceView: sourceView)
                                 }
                             },
                             emojiFileUpdated: nil,
