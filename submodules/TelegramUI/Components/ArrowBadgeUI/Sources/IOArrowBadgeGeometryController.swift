@@ -8,7 +8,6 @@ import QuartzCore
 import SceneKit
 import TelegramPresentationData
 import UIKit
-import SwiftSignalKit
 
 @MainActor
 public func makeIOArrowBadgeLabController(presentationData: PresentationData, badgeNumber: Int32?) -> ViewController {
@@ -327,11 +326,13 @@ final class IOArrowBadgeGeometryController: ViewController {
         self.sceneView.pointOfView = cameraNode
         self.updateMaterials()
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let textures = IOArrowBadgeStudioTextures.shared
-            Queue.mainQueue().async { [weak self] in
-                self?.installStudioTextures(textures)
+        Task { @MainActor [weak self] in
+            let textures: IOArrowBadgeStudioTextures = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: IOArrowBadgeStudioTextures.shared)
+                }
             }
+            self?.installStudioTextures(textures)
         }
     }
 
@@ -382,17 +383,19 @@ final class IOArrowBadgeGeometryController: ViewController {
         let baseFont = UIFont.systemFont(ofSize: 104.0, weight: .bold)
         let descriptor = baseFont.fontDescriptor.withDesign(.rounded) ?? baseFont.fontDescriptor
         let font = UIFont(descriptor: descriptor, size: baseFont.pointSize)
-        Self.engravingQueue.async { [weak self] in
-            let texture = IOArrowBadgeEngraving.make(text: text, font: font)
-            Queue.mainQueue().async { [weak self] in
-                guard let self else { return }
-                self.pendingEngravings.remove(text)
-                guard let texture else { return }
-                let side = IOArrowBadgeEngraving.side
-                Self.engravingCache.setObject(texture, forKey: cacheKey as NSString, cost: 8 * side * side)
-                if self.engravingRequest == text {
-                    self.installEngraving(texture)
+        Task { @MainActor [weak self] in
+            let texture: IOArrowBadgeEngraving? = await withCheckedContinuation { continuation in
+                Self.engravingQueue.async {
+                    continuation.resume(returning: IOArrowBadgeEngraving.make(text: text, font: font))
                 }
+            }
+            guard let self else { return }
+            self.pendingEngravings.remove(text)
+            guard let texture else { return }
+            let side = IOArrowBadgeEngraving.side
+            Self.engravingCache.setObject(texture, forKey: cacheKey as NSString, cost: 8 * side * side)
+            if self.engravingRequest == text {
+                self.installEngraving(texture)
             }
         }
     }
