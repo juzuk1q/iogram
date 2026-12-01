@@ -15,10 +15,16 @@ on:
     branches:
       - extera-ayu-ios
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ipa:
     runs-on: macos-15
     timeout-minutes: 180
+    env:
+      IOGRAM_BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'release_arm64' }}
 
     steps:
       - name: Checkout repository and submodules
@@ -37,13 +43,15 @@ jobs:
           xcodebuild -version
 
       - name: Restore Bazel disk cache
+        id: bazel-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.sha }}
           restore-keys: |
+            bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
+            bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-
             bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
-            bazel-cache-${{ runner.os }}-
 
       - name: Prepare build configuration
         env:
@@ -118,20 +126,32 @@ jobs:
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
       - name: Build .ipa with Bazel
+        id: build-ipa
         run: |
           BUILD_NUMBER_OFFSET=$(cat build_number_offset 2>/dev/null || echo "0")
           BUILD_NUMBER=$(( ${GITHUB_RUN_NUMBER:-1} + BUILD_NUMBER_OFFSET ))
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
 
+          BAZEL_WORK_DIR="$RUNNER_TEMP/iogram-bazel"
+          mkdir "$BAZEL_WORK_DIR"
+          echo "IOGRAM_BAZEL_WORK_DIR=$BAZEL_WORK_DIR" >> "$GITHUB_ENV"
+          cat > "$BAZEL_WORK_DIR/bazelrc" <<'RC'
+          build --experimental_disk_cache_gc_max_size=4800000000
+          build --experimental_disk_cache_gc_idle_delay=1s
+          RC
+
+          echo 'Disk space before Bazel build'
+          df -h "$RUNNER_TEMP"
           mkdir -p build/artifacts
-          python3 -u build-system/Make/Make.py \
+          BAZELRC="$BAZEL_WORK_DIR/bazelrc" python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             --overrideBazelVersion \
+            --bazelUserRoot="$BAZEL_WORK_DIR/output" \
             --cacheDir="$HOME/telegram-bazel-cache" \
             build \
             --configurationPath="build-config.json" \
             --codesigningInformationPath="build-system/fake-codesigning" \
-            --configuration="${{ github.event.inputs.configuration || 'release_arm64' }}" \
+            --configuration="$IOGRAM_BUILD_CONFIGURATION" \
             --buildNumber="$BUILD_NUMBER" \
             --outputBuildArtifactsPath="build/artifacts"
 
@@ -148,10 +168,66 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Prepare Bazel disk cache for upload
+        id: cache-ready
+        if: ${{ !cancelled() && steps.build-ipa.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          EXACT_CACHE_HIT: ${{ steps.bazel-cache.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'Disk space after Bazel build'
+          df -h "$RUNNER_TEMP"
+          if [[ -z "${IOGRAM_BAZEL_WORK_DIR:-}" ]]; then
+            exit 0
+          fi
+
+          temp_root=$(cd -- "$RUNNER_TEMP" && pwd -P)
+          bazel_work_dir=$(cd -- "$IOGRAM_BAZEL_WORK_DIR" && pwd -P)
+          if [[ "$bazel_work_dir" != "$temp_root/iogram-bazel" ]]; then
+            echo '::warning::Unexpected Bazel output directory. Skipping cache save.'
+            exit 0
+          fi
+
+          cache_dir="$HOME/telegram-bazel-cache"
+          cache_budget_kib=$((4900000000 / 1024))
+          if [[ "$EXACT_CACHE_HIT" != true && -d "$cache_dir" ]]; then
+            # The Bazel server runs disk GC while idle. Give it time before shutdown.
+            for attempt in {1..20}; do
+              if cache_kib=$(du -Ask "$cache_dir" 2>/dev/null | awk '{print $1}') && [[ "$cache_kib" -le "$cache_budget_kib" ]]; then
+                break
+              fi
+              sleep 2
+            done
+          fi
+
+          bazel_version=$(python3 -c 'import json; print(json.load(open("versions.json"))["bazel"].split(":", 1)[0])')
+          bazel="build-input/bazel-$bazel_version-darwin-$(uname -m)"
+          if [[ -d "$IOGRAM_BAZEL_WORK_DIR/output" ]]; then
+            "$bazel" --output_user_root="$IOGRAM_BAZEL_WORK_DIR/output" shutdown
+          fi
+          # Only the scratch root created by this job. The IPA and disk cache are siblings elsewhere.
+          rm -rf -- "$bazel_work_dir"
+
+          echo 'Disk space before Bazel cache save'
+          df -h "$RUNNER_TEMP"
+          if [[ "$EXACT_CACHE_HIT" == true || ! -d "$cache_dir" ]]; then
+            exit 0
+          fi
+          cache_kib=$(du -Ask "$cache_dir" | awk '{print $1}')
+          free_kib=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          echo "Bazel disk cache: $cache_kib KiB (upload budget: $cache_budget_kib KiB)"
+          if (( cache_kib > cache_budget_kib || free_kib < cache_kib + 1024 * 1024 )); then
+            echo '::warning::Cache exceeds its size budget or there is insufficient space to pack it.'
+            exit 0
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
       - name: Save Bazel disk cache
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cache-ready.outputs.ready == 'true' && steps.bazel-cache.outputs.cache-primary-key != '' }}
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
