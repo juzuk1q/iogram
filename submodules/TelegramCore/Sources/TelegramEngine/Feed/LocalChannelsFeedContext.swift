@@ -367,6 +367,7 @@ final class LocalChannelsFeedContextImpl: AddedFeedContextSource {
         if self.configuredChannelIds != nil && (!self.didDiscoverChannels || !self.waitingForSnapshots.isEmpty) {
             return
         }
+        self.state.didLoadSnapshot = true
         if self.channels.values.contains(where: { $0.posts == nil }) {
             return
         }
@@ -453,6 +454,10 @@ final class LocalChannelsFeedContextImpl: AddedFeedContextSource {
             self.wantsOlderWhenIdle = false
             self.loadOlder()
         }
+    }
+
+    func releaseRequests() {
+        // Local history requests are controlled by allowsHistoryRequests.
     }
 
     func loadInitial() {

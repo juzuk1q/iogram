@@ -191,7 +191,7 @@ extension ChatControllerImpl {
                         initialPosition: initialPosition,
                         initialZoom: 1.0,
                         inputPanelFrame: (currentInputPanelFrame, self.chatDisplayNode.inputNode != nil),
-                        chatNode: self.chatDisplayNode.historyNode,
+                        chatNode: self.chatDisplayNode,
                         completion: { [weak self] message, silentPosting, scheduleTime, repeatPeriod in
                             guard let self, let videoController = self.videoRecorderValue else {
                                 return
@@ -303,6 +303,29 @@ extension ChatControllerImpl {
             picker.cancel()
             return
         }
+        if case .dictate = action {
+            // The recorder keeps running for the input panel's dictation, which stops it.
+            if self.audioRecorderValue != nil {
+                self.dismissAllTooltips()
+                self.recorderDataDisposable.set(nil)
+                self.recorderFeedback = nil
+                self.audioRecorder.set(.single(nil))
+            }
+            return
+        }
+        if !self.presentationInterfaceState.voiceMessagesAvailable, let audioRecorderValue = self.audioRecorderValue {
+            // A chat that doesn't accept voice messages (the user, 2026-11-26): its only recording is dictation's (a long
+            // press on the greyed mic), so whatever ends it (the app going to the background, a call taking the audio,
+            // the discard alert's pause, VoiceOver's send) leaves no voice draft and sends no voice. It stops here; the
+            // input panel takes the live card's text into the field.
+            audioRecorderValue.stop()
+            self.dismissAllTooltips()
+            self.recorderDataDisposable.set(nil)
+            self.recorderFeedback = nil
+            self.audioRecorder.set(.single(nil))
+            return
+        }
+
         var updatedAction = action
         var isScheduledMessages = false
         if case .scheduledMessages = self.presentationInterfaceState.subject {
@@ -336,7 +359,7 @@ extension ChatControllerImpl {
             self.dismissAllTooltips()
             
             switch updatedAction {
-            case .dismiss:
+            case .dismiss, .dictate:
                 self.recorderDataDisposable.set(nil)
                 self.chatDisplayNode.updateRecordedMediaDeleted(true)
                 self.audioRecorder.set(.single(nil))
