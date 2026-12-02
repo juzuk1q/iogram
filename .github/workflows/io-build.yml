@@ -249,12 +249,14 @@ jobs:
     needs: build-ipa
     if: ${{ needs.build-ipa.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/extera-ayu-ios' && needs.build-ipa.outputs.public-api == 'true' }}
     runs-on: macos-15
+    continue-on-error: true
     permissions:
       contents: write
     outputs:
       version: ${{ steps.publish.outputs.version }}
       url: ${{ steps.publish.outputs.url }}
       changes: ${{ steps.publish.outputs.changes }}
+      outcome: ${{ steps.publish.outcome }}
     env:
       BUILD_NUMBER: ${{ needs.build-ipa.outputs.build-number }}
     steps:
@@ -276,7 +278,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 .github/scripts/publish-sidestore.py "$RUNNER_TEMP/iogram-artifact/iOGram.ipa"
+        run: |
+          python3 .github/scripts/test_publish_sidestore.py
+          python3 .github/scripts/publish-sidestore.py "$RUNNER_TEMP/iogram-artifact/iOGram.ipa"
 
   notify-telegram:
     needs: [build-ipa, publish-sidestore]
@@ -288,7 +292,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            versions.json
+            build_number_offset
           persist-credentials: false
 
       - name: Notify Telegram
@@ -297,7 +304,7 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           BUILD_RESULT: ${{ needs.build-ipa.result }}
           BUILD_NUMBER: ${{ needs.build-ipa.outputs.build-number }}
-          RELEASE_RESULT: ${{ needs.publish-sidestore.result }}
+          RELEASE_RESULT: ${{ needs.publish-sidestore.outputs.outcome || needs.publish-sidestore.result }}
           RELEASE_VERSION: ${{ needs.publish-sidestore.outputs.version }}
           RELEASE_URL: ${{ needs.publish-sidestore.outputs.url }}
           RELEASE_CHANGES: ${{ needs.publish-sidestore.outputs.changes }}

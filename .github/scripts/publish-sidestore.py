@@ -42,9 +42,28 @@ def inspect_zip(path, *, verify=False):
 
 
 def entitlements(bundle):
-    result = subprocess.run(["codesign", "-d", "--entitlements", "-", str(bundle)],
-                            capture_output=True, check=True)
-    return plistlib.loads(result.stdout) if result.stdout else {}
+    args = ["codesign", "-d", "--entitlements", ":-", str(bundle)]
+    result = subprocess.run(args, capture_output=True)
+    try:
+        if result.returncode:
+            raise ValueError("codesign failed")
+        return parse_entitlements(result.stdout)
+    except (ValueError, plistlib.InvalidFileException) as error:
+        raise ValueError(f"Cannot read entitlements: command={args!r}, returncode={result.returncode}, "
+                         f"stdout[:120]={result.stdout[:120]!r}, stderr={result.stderr!r}") from error
+
+
+def parse_entitlements(data):
+    if not data:
+        return {}
+    start = data.find(b"<?xml")
+    end = data.find(b"</plist>", max(start, 0))
+    if start >= 0 and end >= 0:
+        data = data[start:end + len(b"</plist>")]
+    result = plistlib.loads(data)
+    if not isinstance(result, dict):
+        raise ValueError("entitlements plist is not a dictionary")
+    return result
 
 
 def package_variant(original, destination, lite, work):
@@ -57,6 +76,9 @@ def package_variant(original, destination, lite, work):
         info(extension)["NSExtension"]["NSExtensionPointIdentifier"] for extension in extensions
     } != EXTENSION_POINTS or (app / "Watch").exists():
         raise ValueError("IPA extension inventory changed. Review the SideStore packaging rules.")
+    embedded_code = sorted([*app.rglob("*.framework"), *app.rglob("*.dylib")],
+                           key=lambda path: (-len(path.parts), path))
+    original_entitlements = {bundle: entitlements(bundle) for bundle in [*embedded_code, *extensions, app]}
     if lite:
         shutil.rmtree(plugins)
         extensions = []
@@ -65,23 +87,22 @@ def package_variant(original, destination, lite, work):
         profile.unlink()
 
     # Sign from the inside out. Preserve app and extension entitlements for SideStore to rewrite.
-    embedded_code = sorted([*app.rglob("*.framework"), *app.rglob("*.dylib")],
-                           key=lambda path: (-len(path.parts), path))
+    embedded_code = [bundle for bundle in embedded_code if bundle.exists()]
     permission_names = set()
     privacy = {}
     for bundle in [*embedded_code, *extensions, app]:
         flags = ["codesign", "--force", "--sign", "-", "--timestamp=none"]
-        original_entitlements = entitlements(bundle)
-        if original_entitlements:
+        bundle_entitlements = original_entitlements[bundle]
+        if bundle_entitlements:
             entitlement_file = work / "entitlements.plist"
-            entitlement_file.write_bytes(plistlib.dumps(original_entitlements))
+            entitlement_file.write_bytes(plistlib.dumps(bundle_entitlements))
             flags += ["--entitlements", str(entitlement_file), "--generate-entitlement-der"]
         subprocess.run([*flags, str(bundle)], check=True)
         signature = subprocess.run(["codesign", "-dv", str(bundle)], capture_output=True, check=True)
-        if b"Signature=adhoc" not in signature.stderr or entitlements(bundle) != original_entitlements:
+        if b"Signature=adhoc" not in signature.stderr or entitlements(bundle) != bundle_entitlements:
             raise ValueError(f"Unexpected signature on {bundle.name}")
         if bundle == app or bundle in extensions:
-            permission_names.update(original_entitlements)
+            permission_names.update(bundle_entitlements)
             privacy.update({key: value for key, value in info(bundle).items()
                             if "UsageDescription" in key and isinstance(value, str)})
 
@@ -171,12 +192,13 @@ def record_release(version, url, notes):
 
 def publish(original, work):
     repo = os.environ["GITHUB_REPOSITORY"]
-    sha = os.environ["GITHUB_SHA"]
+    sha = os.environ.get("SOURCE_COMMIT_SHA", os.environ["GITHUB_SHA"])
+    branch_sha = os.environ["GITHUB_SHA"]
     build = int(os.environ["BUILD_NUMBER"])
     tag = f"build-{build}"
     base_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}"
     head_api = f"repos/{repo}/git/ref/heads/extera-ayu-ios"
-    if command("gh", "api", head_api, "--jq", ".object.sha") != sha:
+    if command("gh", "api", head_api, "--jq", ".object.sha") != branch_sha:
         print("::notice::A newer commit is on the build branch. Skipping publication.")
         return
 
@@ -235,7 +257,7 @@ def publish(original, work):
     uploaded_sizes = {asset["name"]: asset["size"] for asset in release["assets"]}
     if any(uploaded_sizes.get(name) != (work / name).stat().st_size for name in asset_names):
         raise ValueError(f"One or more assets failed to upload to {tag}")
-    if command("gh", "api", head_api, "--jq", ".object.sha") != sha:
+    if command("gh", "api", head_api, "--jq", ".object.sha") != branch_sha:
         print("::notice::The branch advanced during publication. The release remains a draft.")
         return
     subprocess.run(["gh", "release", "edit", tag, "--draft=false", "--latest", "--title",

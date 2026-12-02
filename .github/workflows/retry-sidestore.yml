@@ -1,0 +1,78 @@
+name: Retry SideStore publication
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID containing the original iOGram IPA artifact"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: sidestore-publication-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ github.ref == 'refs/heads/extera-ayu-ios' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate original run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/source-run.json"
+          jq -e '.event == "push" and .head_branch == "extera-ayu-ios" and .status == "completed" and .path == ".github/workflows/io-build.yml"' "$RUNNER_TEMP/source-run.json" >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/source-jobs.json"
+          jq -e '[.jobs[] | select(.name == "build-ipa" and .conclusion == "success")] | length == 1' "$RUNNER_TEMP/source-jobs.json" >/dev/null
+          jq -e '[.jobs[] | select(.name == "publish-sidestore" and .conclusion != "skipped")] | length == 1' "$RUNNER_TEMP/source-jobs.json" >/dev/null
+          sha=$(jq -r '.head_sha' "$RUNNER_TEMP/source-run.json")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN_ID/artifacts?per_page=100" > "$RUNNER_TEMP/source-artifacts.json"
+          artifact=$(jq -r '[.artifacts[] | select(.expired == false and (.name | test("^iOGram-[0-9]+$"))) | .name] | if length == 1 then .[0] else error("expected one IPA artifact") end' "$RUNNER_TEMP/source-artifacts.json")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "build=${artifact#iOGram-}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          path: ${{ runner.temp }}/iogram-artifact
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare and publish SideStore release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_COMMIT_SHA: ${{ steps.source.outputs.sha }}
+          BUILD_NUMBER: ${{ steps.source.outputs.build }}
+        run: |
+          python3 .github/scripts/test_publish_sidestore.py
+          python3 .github/scripts/publish-sidestore.py "$RUNNER_TEMP/iogram-artifact/iOGram.ipa"
+      - name: Notify Telegram
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          BUILD_RESULT: success
+          BUILD_NUMBER: ${{ steps.source.outputs.build }}
+          RELEASE_RESULT: ${{ steps.publish.outcome }}
+          RELEASE_VERSION: ${{ steps.publish.outputs.version }}
+          RELEASE_URL: ${{ steps.publish.outputs.url }}
+          RELEASE_CHANGES: ${{ steps.publish.outputs.changes }}
+        run: python3 .github/scripts/notify-telegram.py
