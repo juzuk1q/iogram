@@ -10,7 +10,7 @@ from BuildEnvironment import get_clean_env
 
 
 def changed_packages(base):
-    changed = subprocess.check_output(['git', 'diff', '--name-only', '-z', base + '...HEAD', '--'])
+    changed = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', base + '...HEAD', '--'])
     ignored = [
         Path(line.strip())
         for line in Path('.bazelignore').read_text(encoding='utf-8').splitlines()
@@ -36,7 +36,13 @@ def run(command_line, base):
         return
 
     patterns = ' '.join(json.dumps(f'//{package}:all') for package in packages)
-    query = f'kind("^(swift_library|objc_library|cc_library|rust_library) rule$", set({patterns}))'
+    # Packages can also contain test hosts and test libraries, which use their
+    # own build configurations and are not dependencies of the release IPA.
+    query = (
+        f'let libraries = kind("(_library|_library_group|_staticlib|_sharedlib) rule$", set({patterns})) '
+        'in $libraries except attr("testonly", "^(1|true)$", $libraries)'
+    )
+    print(f'Compile preflight packages ({base}...HEAD):\n  ' + '\n  '.join(packages), flush=True)
     result = subprocess.check_output(
         [command_line.build_environment.bazel_path, *command_line.get_startup_bazel_arguments(),
          'query', '--output=xml', query],

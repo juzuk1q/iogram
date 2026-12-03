@@ -309,7 +309,6 @@
 		<string>location</string>
 		<string>remote-notification</string>
 		<string>voip</string>
-		<string>screen-capture</string>
 	</array>
 	<key>UIDeviceFamily</key>
 	<array>

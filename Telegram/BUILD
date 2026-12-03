@@ -1921,7 +1921,6 @@ plist_fragment(
         <string>remote-notification</string>
         <string>voip</string>
         <string>processing</string>
-        <string>screen-capture</string>
     </array>
     <key>UIDeviceFamily</key>
     <array>

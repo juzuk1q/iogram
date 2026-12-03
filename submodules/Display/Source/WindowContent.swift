@@ -158,7 +158,7 @@ private func windowReservedArea(hostView: WindowHostView, deviceMetrics: DeviceM
         let systemInsets = hostView.systemSafeAreaInsets
         let duoArea = shownStatusBarReports.reservedArea(windowSize: windowSize, orientation: orientation, systemSafeInsets: systemInsets, systemOcclusions: hostView.activeOcclusions, isSettled: iPhoneDuoSystemReportIsSettled, time: CACurrentMediaTime())
         let safeInsets = duoArea.safeInsets ?? UIEdgeInsets(top: systemInsets.top, left: systemInsets.left, bottom: 0.0, right: systemInsets.right)
-        return WindowReservedArea(safeInsets: safeInsets, reservedCorners: duoArea.corners, division: iPhoneDuoDivision(windowSize: windowSize, reported: hostView.activeDivision))
+        return WindowReservedArea(safeInsets: safeInsets, reservedCorners: duoArea.corners, division: iPhoneDuoDivision(windowSize: windowSize, reported: nil))
     }
     return WindowReservedArea(safeInsets: deviceSafeInsets(deviceMetrics: deviceMetrics, windowSize: windowSize), reservedCorners: .none, division: nil)
 }
@@ -424,24 +424,7 @@ public final class WindowHostView {
         return self.eventView.safeAreaInsets
     }
     
-    /// Multi-display devices only: the fold while the system reports it active, in `eventView`
-    /// coordinates. Nil before iOS 27.1.
-    fileprivate var activeDivision: CGRect? {
-        #if targetEnvironment(macCatalyst)
-        // Catalyst: UIView.reservedRegions(kind:) (iOS 27.1) is absent from the Catalyst SDK and a Mac has no fold.
-        return nil
-        #else
-    #if compiler(>=6.4)
-        if #available(iOS 27.1, *) {
-            return self.eventView.reservedRegions(kind: .division).first(where: \.isActive)?.frame
-        }
-#endif
-        return nil
-        #endif
-    }
-    
-    /// Multi-display devices only: the occlusion regions the system reports as active (the status corner block and
-    /// the camera), in `eventView` coordinates. Empty before iOS 27.1.
+    /// Multi-display devices only: active occlusions in `eventView` coordinates when the SDK can report them.
     fileprivate var activeOcclusions: [CGRect] {
         return activeOcclusionFrames(in: self.eventView)
     }

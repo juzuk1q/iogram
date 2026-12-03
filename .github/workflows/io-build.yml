@@ -15,6 +15,9 @@ on:
         description: "Compile TgVoipWebrtc only (no IPA)"
         type: boolean
         default: false
+      preflight_base:
+        description: "Optional base commit SHA for the preflight diff"
+        type: string
   push:
     branches:
       - extera-ayu-ios
@@ -170,8 +173,13 @@ jobs:
         if: ${{ !inputs.webrtc_only }}
         env:
           PUSH_BEFORE: ${{ github.event.before }}
+          PREFLIGHT_BASE: ${{ inputs.preflight_base }}
         run: |
-          base="$PUSH_BEFORE"
+          if [[ -n "$PREFLIGHT_BASE" && ! "$PREFLIGHT_BASE" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo '::error::preflight_base must be a Git commit SHA.'
+            exit 1
+          fi
+          base="${PREFLIGHT_BASE:-$PUSH_BEFORE}"
           if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
             git fetch --no-tags --no-recurse-submodules --deepen=1 origin "$GITHUB_SHA"
             base="$(git rev-parse HEAD^)"
