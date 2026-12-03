@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 from BuildEnvironment import get_clean_env
@@ -36,18 +37,25 @@ def run(command_line, base):
         return
 
     patterns = ' '.join(json.dumps(f'//{package}:all') for package in packages)
-    # Packages can also contain test hosts and test libraries, which use their
-    # own build configurations and are not dependencies of the release IPA.
+    library_kind = '(_library|_library_group|_staticlib|_sharedlib) rule$'
+    # Check direct consumers in the app graph for every changed library,
+    # including when the diff changes an API without touching its call sites.
+    # Also check the app entry libraries up to one additional hop away.
     query = (
-        f'let libraries = kind("(_library|_library_group|_staticlib|_sharedlib) rule$", set({patterns})) '
-        'in $libraries except attr("testonly", "^(1|true)$", $libraries)'
+        f'let changed = kind("{library_kind}", set({patterns})) '
+        'in let app = //Telegram:Lib '
+        'in let affected = $changed union rdeps($app, $changed, 1) '
+        'union (rdeps($app, $changed, 2) intersect set(//submodules/TelegramUI:TelegramUI //Telegram:Lib)) '
+        f'in kind("{library_kind}", $affected) except attr("testonly", "^(1|true)$", $affected)'
     )
     print(f'Compile preflight packages ({base}...HEAD):\n  ' + '\n  '.join(packages), flush=True)
+    query_started = time.monotonic()
     result = subprocess.check_output(
         [command_line.build_environment.bazel_path, *command_line.get_startup_bazel_arguments(),
-         'query', '--output=xml', query],
+         'query', '--noimplicit_deps', '--notool_deps', '--output=xml', query],
         env=get_clean_env(),
     )
+    print(f'Compile preflight query: {time.monotonic() - query_started:.1f} s', flush=True)
     # Bazel query includes manual targets in wildcard results. Some are entry
     # points that only compile with their owning bundle's platform transition.
     targets = []

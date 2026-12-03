@@ -223,7 +223,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             }
             return vc
         case 3:
-            let vc = self.context.sharedContext.makeChatListController(context: self.context, location: .chatList(groupId: .archive), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false)
+            let vc = self.context.sharedContext.makeChatListController(context: self.context, location: .chatList(groupId: .archive), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false, isSideList: false)
             vc.tabBarItem.title = "Archive"
             if #available(iOS 13.0, *) {
                 vc.tabBarItem.image = UIImage(systemName: "archivebox")
