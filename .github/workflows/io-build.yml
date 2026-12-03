@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      build-number: ${{ steps.build-ipa.outputs.build-number }}
+      build-number: ${{ steps.build-info.outputs.build-number }}
       public-api: ${{ steps.build-config.outputs.public-api }}
     env:
       IOGRAM_BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'release_arm64' }}
@@ -149,10 +149,8 @@ jobs:
         run: |
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
-      - name: Build .ipa with Bazel
-        id: build-ipa
-        env:
-          WEBRTC_ONLY: ${{ inputs.webrtc_only }}
+      - name: Prepare Bazel build
+        id: build-info
         run: |
           BUILD_NUMBER_OFFSET=$(cat build_number_offset 2>/dev/null || echo "0")
           BUILD_NUMBER=$(( ${GITHUB_RUN_NUMBER:-1} + BUILD_NUMBER_OFFSET ))
@@ -167,32 +165,37 @@ jobs:
           build --experimental_disk_cache_gc_idle_delay=1s
           RC
 
-          bash .github/scripts/runner-disk.sh report "before compilation"
-          (
-            while sleep 60; do
-              printf '\nRunner disk during compilation (%s)\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-              df -h "$RUNNER_TEMP"
-            done
-          ) &
-          monitor_pid=$!
-          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+      - name: Compile changed iOS libraries
+        id: compile-preflight
+        if: ${{ !inputs.webrtc_only }}
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base="$PUSH_BEFORE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            git fetch --no-tags --no-recurse-submodules --deepen=1 origin "$GITHUB_SHA"
+            base="$(git rev-parse HEAD^)"
+          elif ! git merge-base "$base" HEAD >/dev/null 2>&1; then
+            git fetch --no-tags --no-recurse-submodules --deepen=1 origin "$GITHUB_SHA"
+            if ! git merge-base "$base" HEAD >/dev/null 2>&1; then
+              git fetch --no-tags --no-recurse-submodules --unshallow origin "$GITHUB_SHA"
+              git merge-base "$base" HEAD >/dev/null
+            fi
+          fi
+          bash .github/scripts/build-iogram.sh --preflightBase="$base"
+
+      - name: Build .ipa with Bazel
+        id: build-ipa
+        env:
+          WEBRTC_ONLY: ${{ inputs.webrtc_only }}
+        run: |
           mkdir -p build/artifacts
           if [[ "$WEBRTC_ONLY" == true ]]; then
             build_args=(--target=//submodules/TgVoipWebrtc:TgVoipWebrtc)
           else
             build_args=(--outputBuildArtifactsPath=build/artifacts)
           fi
-          BAZELRC="$BAZEL_WORK_DIR/bazelrc" python3 -u build-system/Make/Make.py \
-            --overrideXcodeVersion \
-            --overrideBazelVersion \
-            --bazelUserRoot="$BAZEL_WORK_DIR/output" \
-            --cacheDir="$HOME/telegram-bazel-cache" \
-            build \
-            --configurationPath="build-config.json" \
-            --codesigningInformationPath="build-system/fake-codesigning" \
-            --configuration="$IOGRAM_BUILD_CONFIGURATION" \
-            --buildNumber="$BUILD_NUMBER" \
-            "${build_args[@]}"
+          bash .github/scripts/build-iogram.sh "${build_args[@]}"
 
           if [ -f build/artifacts/Telegram.ipa ]; then
             mv build/artifacts/Telegram.ipa build/artifacts/iOGram.ipa
@@ -210,7 +213,7 @@ jobs:
 
       - name: Prepare Bazel disk cache for upload
         id: cache-ready
-        if: ${{ always() && !cancelled() && (steps.build-ipa.outcome == 'success' || steps.build-ipa.outcome == 'failure') }}
+        if: ${{ always() && !cancelled() && (steps.build-ipa.outcome == 'success' || steps.build-ipa.outcome == 'failure' || steps.compile-preflight.outcome == 'failure') }}
         continue-on-error: true
         env:
           EXACT_CACHE_HIT: ${{ steps.bazel-cache.outputs.cache-hit }}

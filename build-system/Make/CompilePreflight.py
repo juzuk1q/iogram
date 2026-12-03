@@ -1,0 +1,81 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+from BuildEnvironment import get_clean_env
+
+
+def changed_packages(base):
+    changed = subprocess.check_output(['git', 'diff', '--name-only', '-z', base + '...HEAD', '--'])
+    ignored = [
+        Path(line.strip())
+        for line in Path('.bazelignore').read_text(encoding='utf-8').splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    packages = set()
+    for path in changed.split(b'\0'):
+        if not path:
+            continue
+        for parent in Path(os.fsdecode(path)).parents:
+            if parent == Path('.') or any(parent.is_relative_to(prefix) for prefix in ignored):
+                break
+            if (parent / 'BUILD').is_file() or (parent / 'BUILD.bazel').is_file():
+                packages.add(parent.as_posix())
+                break
+    return sorted(packages)
+
+
+def run(command_line, base):
+    packages = changed_packages(base)
+    if not packages:
+        print('Compile preflight: no changed Bazel packages')
+        return
+
+    patterns = ' '.join(json.dumps(f'//{package}:all') for package in packages)
+    query = f'kind("^(swift_library|objc_library|cc_library|rust_library) rule$", set({patterns}))'
+    result = subprocess.check_output(
+        [command_line.build_environment.bazel_path, *command_line.get_startup_bazel_arguments(),
+         'query', '--output=xml', query],
+        env=get_clean_env(),
+    )
+    targets = sorted(ET.fromstring(result).findall('rule'), key=lambda rule: rule.attrib['name'])
+    if not targets:
+        print('Compile preflight: no compile targets in changed packages')
+        return
+
+    labels = [target.attrib['name'] for target in targets]
+    print('Compile preflight targets:\n  ' + '\n  '.join(labels), flush=True)
+
+    # Apply warnings-as-errors only where the Swift library doesn't already
+    # declare it, so existing compile actions can be reused by the full build.
+    flags = ['--nocheck_visibility']
+    for target in targets:
+        if target.attrib['class'] == 'swift_library' and target.find(
+            "./list[@name='copts']/string[@value='-warnings-as-errors']"
+        ) is None:
+            flags.append(
+                '--@build_bazel_rules_swift//swift:per_module_swiftcopt='
+                + target.attrib['name'] + '=-warnings-as-errors'
+            )
+
+    app_build = Path('Telegram/BUILD').read_text(encoding='utf-8')
+    minimum_os = re.search(r'^minimum_os_version = "([0-9.]+)"$', app_build, re.MULTILINE)
+    if minimum_os is None:
+        raise ValueError('Could not read the iOS deployment target from Telegram/BUILD')
+    with tempfile.TemporaryDirectory(prefix='iogram_preflight_', dir='build-system') as directory:
+        package = Path(directory).resolve().relative_to(Path.cwd())
+        (package / 'BUILD.bazel').write_text(
+            'load("//build-system/bazel-utils:compile_preflight.bzl", "compile_preflight")\n'
+            'compile_preflight(\n'
+            '    name = "compile",\n'
+            f'    minimum_os_version = "{minimum_os[1]}",\n'
+            f'    libraries = {json.dumps(labels)},\n'
+            ')\n',
+            encoding='utf-8',
+        )
+        command_line.set_custom_target(f'//{package.as_posix()}:compile')
+        command_line.invoke_build(extra_build_arguments=flags)

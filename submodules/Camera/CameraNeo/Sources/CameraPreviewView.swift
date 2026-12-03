@@ -8,6 +8,11 @@ import Camera
 final class CameraPreviewView: UIView, CameraSimplePreviewView {
     private let previewLayer = AVCaptureVideoPreviewLayer()
     private let placeholderView = UIImageView()
+    var captureOrientationOverride: AVCaptureVideoOrientation? {
+        didSet {
+            self.updateOrientation()
+        }
+    }
 
     init(frame: CGRect, main: Bool, roundVideo: Bool) {
         super.init(frame: frame)
@@ -53,7 +58,7 @@ final class CameraPreviewView: UIView, CameraSimplePreviewView {
         // camera: a quarter turn apart on iPhone Duo's inner screen.
         let screenPortrait = screenPortraitDeviceOrientationForWindow(size: self.window?.bounds.size ?? .zero)
         let videoOrientation = CameraVideoOrientation(interfaceOrientation: CameraVideoOrientation(interfaceOrientation), screenPortrait: CameraVideoOrientation(screenPortrait))
-        self.videoPreviewLayer.connection?.videoOrientation = videoOrientation.avCaptureVideoOrientation
+        self.videoPreviewLayer.connection?.videoOrientation = self.captureOrientationOverride ?? videoOrientation.avCaptureVideoOrientation
         self.videoPreviewLayer.removeAllAnimations()
     }
 

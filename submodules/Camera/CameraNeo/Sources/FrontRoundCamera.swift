@@ -118,6 +118,7 @@ final class FrontRoundCamera: NSObject, CameraProtocol {
     private var audioOutput: AVCaptureAudioDataOutput?
     private let audioOutputIdentity = Atomic<ObjectIdentifier?>(value: nil)
 
+    private let captureOrientationOverride = Atomic<CameraVideoOrientation?>(value: nil)
     private var recordingOrientation: AVCaptureVideoOrientation = .portrait
     private let digitalZoomValue = Atomic<Float>(value: 1.0)
     private var zoomLevels: [Float] = [1.0, 2.0]
@@ -278,6 +279,16 @@ final class FrontRoundCamera: NSObject, CameraProtocol {
         return .single(Void())
     }
 
+    func setCaptureOrientation(_ orientation: CameraVideoOrientation?) {
+        let _ = self.captureOrientationOverride.swap(orientation)
+        Queue.mainQueue().async { [weak self] in
+            guard let self else {
+                return
+            }
+            self.previewView?.captureOrientationOverride = self.captureOrientationOverride.with { $0 }?.avCaptureVideoOrientation
+        }
+    }
+
     func setZoomScale(_ zoomScale: CGFloat) {
         self.sessionQueue.async { [weak self] in
             self?.applyZoomScale(zoomScale)
@@ -356,7 +367,10 @@ final class FrontRoundCamera: NSObject, CameraProtocol {
         let _ = self.recordingStopRequested.modify { _ in false }
 
         let outputUrl = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
-        let orientation: AVCaptureVideoOrientation = cameraRecordsRoundVideoInPreviewOrientation ? (self.previewView?.captureOrientation ?? .portrait) : .portrait
+        // The frame processor rotates raw capture frames. Keep the data output
+        // unrotated and hold this orientation for the duration of the recording.
+        let defaultOrientation: AVCaptureVideoOrientation = cameraRecordsRoundVideoInPreviewOrientation ? (self.previewView?.captureOrientation ?? .portrait) : .portrait
+        let orientation = self.captureOrientationOverride.with { $0 }?.avCaptureVideoOrientation ?? defaultOrientation
         let _ = self.recordingDuration.modify { _ in 0.0 }
         self.transitionImagePromise.set(nil)
 

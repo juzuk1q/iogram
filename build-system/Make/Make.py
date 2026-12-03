@@ -20,6 +20,7 @@ import ICUImportCheck
 import JSCImportCheck
 import PostboxImportCheck
 import QuickJSImportCheck
+import CompilePreflight
 
 
 class ResolvedCodesigningData:
@@ -284,7 +285,7 @@ class BazelCommandLine:
 
         return combined_arguments
 
-    def invoke_build(self):
+    def invoke_build(self, extra_build_arguments=()):
         combined_arguments = [
             self.build_environment.bazel_path
         ]
@@ -329,6 +330,7 @@ class BazelCommandLine:
         if self.profile_swift:
             combined_arguments += ['--config=swift_profile']
 
+        combined_arguments += extra_build_arguments
         print('TelegramBuild: running')
         print(subprocess.list2cmdline(combined_arguments))
         call_executable(combined_arguments)
@@ -673,6 +675,9 @@ def build(bazel, arguments):
 
     bazel_command_line.set_split_swiftmodules(arguments.enableParallelSwiftmoduleGeneration)
 
+    if arguments.preflightBase is not None:
+        CompilePreflight.run(bazel_command_line, arguments.preflightBase)
+        return
     bazel_command_line.invoke_build()
 
     # App Store review rejects a non-public libicucore function, and nothing before it does (ICUImportCheck.py).
@@ -1118,11 +1123,16 @@ if __name__ == '__main__':
         default=False,
         help='Enable single-core Swift compile profiling flags.'
     )
-    buildParser.add_argument(
+    build_target_group = buildParser.add_mutually_exclusive_group()
+    build_target_group.add_argument(
         '--target',
         type=str,
         help='A custom bazel target name to build.',
         metavar='target_name'
+    )
+    build_target_group.add_argument(
+        '--preflightBase',
+        help='Compile libraries in Bazel packages changed since the given Git base commit.'
     )
     buildParser.add_argument(
         '--continueOnError',
