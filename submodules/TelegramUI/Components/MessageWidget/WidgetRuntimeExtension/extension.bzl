@@ -29,9 +29,12 @@ def widget_runtime_extension(name, host_bundle_id, host_executable, display_name
         cmd = "printf '%s\\n' 'let widgetRuntimeHostBundleId: StaticString = \"" + host_bundle_id + "\"' > $@",
     )
 
+    # Compile the entry point via ios_extension, whose transition supplies the
+    # iOS 26 deployment target. Standalone app-minimum builds must skip it.
+    main_tags = tags or []
     swift_library(
         name = name + "_Main",
-        tags = tags,
+        tags = main_tags if "manual" in main_tags else main_tags + ["manual"],
         module_name = name + "Main",
         srcs = [
             _PACKAGE + ":Main/WidgetRuntimeExtensionMain.swift",

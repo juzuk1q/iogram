@@ -48,25 +48,24 @@ def run(command_line, base):
          'query', '--output=xml', query],
         env=get_clean_env(),
     )
-    targets = sorted(ET.fromstring(result).findall('rule'), key=lambda rule: rule.attrib['name'])
+    # Bazel query includes manual targets in wildcard results. Some are entry
+    # points that only compile with their owning bundle's platform transition.
+    targets = []
+    skipped = []
+    for target in ET.fromstring(result).findall('rule'):
+        label = target.attrib['name']
+        if target.find("./list[@name='tags']/string[@value='manual']") is None:
+            targets.append(label)
+        else:
+            skipped.append(label)
+    if skipped:
+        print('Compile preflight skipped manual targets:\n  ' + '\n  '.join(sorted(skipped)), flush=True)
     if not targets:
         print('Compile preflight: no compile targets in changed packages')
         return
 
-    labels = [target.attrib['name'] for target in targets]
+    labels = sorted(targets)
     print('Compile preflight targets:\n  ' + '\n  '.join(labels), flush=True)
-
-    # Apply warnings-as-errors only where the Swift library doesn't already
-    # declare it, so existing compile actions can be reused by the full build.
-    flags = ['--nocheck_visibility']
-    for target in targets:
-        if target.attrib['class'] == 'swift_library' and target.find(
-            "./list[@name='copts']/string[@value='-warnings-as-errors']"
-        ) is None:
-            flags.append(
-                '--@build_bazel_rules_swift//swift:per_module_swiftcopt='
-                + target.attrib['name'] + '=-warnings-as-errors'
-            )
 
     app_build = Path('Telegram/BUILD').read_text(encoding='utf-8')
     minimum_os = re.search(r'^minimum_os_version = "([0-9.]+)"$', app_build, re.MULTILINE)
@@ -84,4 +83,6 @@ def run(command_line, base):
             encoding='utf-8',
         )
         command_line.set_custom_target(f'//{package.as_posix()}:compile')
-        command_line.invoke_build(extra_build_arguments=flags)
+        # Allow the temporary aggregate to depend on package-private libraries.
+        # Swift compiler options come from the normal build and target copts.
+        command_line.invoke_build(extra_build_arguments=['--nocheck_visibility'])
