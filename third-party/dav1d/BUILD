@@ -39,6 +39,7 @@ genrule(
     srcs = [
         "build-dav1d-bazel.sh",
         "arm64-iPhoneSimulator.meson",
+        "use-project-version.patch",
         ":dav1d_sources",
         "@meson_tar_gz//file",
         "@ninja-mac_zip//file",
@@ -82,6 +83,7 @@ genrule(
 
     cp $(location :build-dav1d-bazel.sh) "$$BUILD_DIR/"
     cp $(location :arm64-iPhoneSimulator.meson) "$$BUILD_DIR/"
+    cp $(location :use-project-version.patch) "$$BUILD_DIR/"
 
     SOURCE_PATH="third-party/dav1d/dav1d"
 

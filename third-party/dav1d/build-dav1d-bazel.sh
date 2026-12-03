@@ -9,15 +9,27 @@ BUILD_DIR="$2"
 MESON_OPTIONS="--buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false"
 CROSSFILE=""
 
-if [ "$ARCH" = "arm64" ]; then
-    CROSSFILE="../package/crossfiles/arm64-iPhoneOS.meson"
-elif [ "$ARCH" = "sim_arm64" ]; then
-    rm -f "arm64-iPhoneSimulator-custom.meson"
-    TARGET_CROSSFILE="$BUILD_DIR/dav1d/package/crossfiles/arm64-iPhoneSimulator-custom.meson"
-    cp "$BUILD_DIR/arm64-iPhoneSimulator.meson" "$TARGET_CROSSFILE"
-    custom_xcode_path="$(xcode-select -p)/"
-    sed -i '' "s|/Applications/Xcode.app/Contents/Developer/|$custom_xcode_path|g" "$TARGET_CROSSFILE"
-    CROSSFILE="../package/crossfiles/arm64-iPhoneSimulator-custom.meson"
+if [ "$ARCH" = "arm64" ] || [ "$ARCH" = "sim_arm64" ]; then
+    if [ "$ARCH" = "arm64" ]; then
+        PLATFORM="iPhoneOS"
+        SDK="iphoneos"
+        TEMPLATE="$BUILD_DIR/dav1d/package/crossfiles/arm64-iPhoneOS.meson"
+    else
+        PLATFORM="iPhoneSimulator"
+        SDK="iphonesimulator"
+        TEMPLATE="$BUILD_DIR/arm64-iPhoneSimulator.meson"
+    fi
+    SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+    if [ ! -d "$SDK_PATH" ]; then
+        printf 'dav1d: %s SDK directory does not exist: %s\n' "$PLATFORM" "$SDK_PATH" >&2
+        exit 1
+    fi
+    PLATFORM_DEVELOPER="$(dirname "$(dirname "$SDK_PATH")")"
+    CROSSFILE="../package/crossfiles/arm64-${PLATFORM}-custom.meson"
+    LEGACY_PLATFORM="/Applications/Xcode.app/Contents/Developer/Platforms/${PLATFORM}.platform/Developer"
+    sed -e "s|$LEGACY_PLATFORM/SDKs/${PLATFORM}.sdk|$SDK_PATH|g" \
+        -e "s|$LEGACY_PLATFORM|$PLATFORM_DEVELOPER|g" \
+        "$TEMPLATE" > "$BUILD_DIR/dav1d/${CROSSFILE#../}"
 elif [ "$ARCH" = "macos_arm64" ]; then
     TARGET_CROSSFILE="$BUILD_DIR/dav1d/package/crossfiles/arm64-MacOSX-custom.meson"
     custom_xcode_path="$(xcode-select -p)"
@@ -61,6 +73,9 @@ else
 fi
 
 pushd "$BUILD_DIR/dav1d"
+# Bazel copies the sources into its output tree, where the submodule's Git
+# pointer is unusable. Generate the version header from the project version.
+patch -p1 < ../use-project-version.patch
 rm -rf build
 mkdir build
 pushd build

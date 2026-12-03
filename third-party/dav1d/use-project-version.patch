@@ -1,0 +1,15 @@
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -25,8 +25,6 @@
+-# Revision file (vcs_version.h) generation
+-dav1d_git_dir = join_paths(dav1d_src_root, '.git')
+-rev_target = vcs_tag(command: [
+-        'git', '--git-dir', dav1d_git_dir, 'describe', '--long', '--always'
+-    ],
++# Use the project version when building the source snapshot outside Git.
++rev_target = configure_file(
+     input: 'vcs_version.h.in',
+-    output: 'vcs_version.h'
++    output: 'vcs_version.h',
++    configuration: {'VCS_TAG': meson.project_version()}
+ )
