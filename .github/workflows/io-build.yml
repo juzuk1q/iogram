@@ -51,17 +51,24 @@ jobs:
           fi
           xcodebuild -version
 
+      - name: Measure and free runner disk
+        shell: bash
+        run: |
+          bash .github/scripts/runner-disk.sh report "before cleanup and cache restore"
+          bash .github/scripts/runner-disk.sh prune
+          bash .github/scripts/runner-disk.sh report "after cleanup, before cache restore"
+
       - name: Restore Bazel disk cache
         id: bazel-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.sha }}${{ inputs.webrtc_only && '-webrtc' || '' }}
+          key: bazel-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json', '.gitmodules') }}-${{ github.sha }}${{ inputs.webrtc_only && '-webrtc' || '' }}
           restore-keys: |
-            bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
-            bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-
-            bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
-            bazel-cache-${{ runner.os }}-
+            bazel-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json', '.gitmodules') }}-
+
+      - name: Measure disk after cache restore
+        run: bash .github/scripts/runner-disk.sh report "after cache restore"
 
       - name: Prepare build configuration
         id: build-config
@@ -160,8 +167,15 @@ jobs:
           build --experimental_disk_cache_gc_idle_delay=1s
           RC
 
-          echo 'Disk space before Bazel build'
-          df -h "$RUNNER_TEMP"
+          bash .github/scripts/runner-disk.sh report "before compilation"
+          (
+            while sleep 60; do
+              printf '\nRunner disk during compilation (%s)\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              df -h "$RUNNER_TEMP"
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           mkdir -p build/artifacts
           if [[ "$WEBRTC_ONLY" == true ]]; then
             build_args=(--target=//submodules/TgVoipWebrtc:TgVoipWebrtc)
@@ -196,15 +210,14 @@ jobs:
 
       - name: Prepare Bazel disk cache for upload
         id: cache-ready
-        if: ${{ !cancelled() && steps.build-ipa.outcome != 'skipped' }}
+        if: ${{ always() && !cancelled() && (steps.build-ipa.outcome == 'success' || steps.build-ipa.outcome == 'failure') }}
         continue-on-error: true
         env:
           EXACT_CACHE_HIT: ${{ steps.bazel-cache.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
-          echo 'Disk space after Bazel build'
-          df -h "$RUNNER_TEMP"
+          bash .github/scripts/runner-disk.sh report "after compilation, before Bazel cleanup" || true
           if [[ -z "${IOGRAM_BAZEL_WORK_DIR:-}" ]]; then
             exit 0
           fi
@@ -247,7 +260,7 @@ jobs:
             exit 0
           fi
           cache_kib=$(du -Ask "$cache_dir" | awk '{print $1}')
-          free_kib=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          free_kib=$(df -Pk "$RUNNER_TEMP" "$cache_dir" | awk 'NR > 1 {if (!seen++ || $4 < min) min = $4} END {print min}')
           echo "Bazel disk cache: $cache_kib KiB (upload budget: $cache_budget_kib KiB)"
           if (( cache_kib > cache_budget_kib || free_kib < cache_kib + 1024 * 1024 )); then
             echo '::warning::Cache exceeds its size budget or there is insufficient space to pack it.'
