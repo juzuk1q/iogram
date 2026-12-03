@@ -223,7 +223,12 @@
 // No-op except for being a human readable signal.
 #define ABSL_POINTERS_DEFAULT_NONNULL
 
-#if defined(__clang__) && !defined(__OBJC__) && \
+// ioGram CI #3798: Apple Clang in Xcode 26.3 advertises
+// nullability_on_classes but rejects _Nonnull on WebRTC's scoped_refptr
+// in make_ref_counted.h, even though it has the compatibility marker.
+// Use Abseil's existing annotation-only fallback on Apple toolchains.
+// https://github.com/juzuk1q/iogram/actions/runs/46942332474
+#if defined(__clang__) && !defined(__APPLE__) && !defined(__OBJC__) && \
     ABSL_HAVE_FEATURE(nullability_on_classes)
 // absl_nonnull (default with `ABSL_POINTERS_DEFAULT_NONNULL`)
 //

@@ -11,12 +11,16 @@ on:
         options:
           - release_arm64
           - debug_arm64
+      webrtc_only:
+        description: "Compile TgVoipWebrtc only (no IPA)"
+        type: boolean
+        default: false
   push:
     branches:
       - extera-ayu-ios
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.webrtc_only && 'webrtc' || 'ipa' }}
   cancel-in-progress: true
 
 jobs:
@@ -52,11 +56,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.sha }}
+          key: bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-${{ github.sha }}${{ inputs.webrtc_only && '-webrtc' || '' }}
           restore-keys: |
             bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
             bazel-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.IOGRAM_BUILD_CONFIGURATION }}-
             bazel-cache-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'versions.json') }}-
+            bazel-cache-${{ runner.os }}-
 
       - name: Prepare build configuration
         id: build-config
@@ -139,6 +144,8 @@ jobs:
 
       - name: Build .ipa with Bazel
         id: build-ipa
+        env:
+          WEBRTC_ONLY: ${{ inputs.webrtc_only }}
         run: |
           BUILD_NUMBER_OFFSET=$(cat build_number_offset 2>/dev/null || echo "0")
           BUILD_NUMBER=$(( ${GITHUB_RUN_NUMBER:-1} + BUILD_NUMBER_OFFSET ))
@@ -156,6 +163,11 @@ jobs:
           echo 'Disk space before Bazel build'
           df -h "$RUNNER_TEMP"
           mkdir -p build/artifacts
+          if [[ "$WEBRTC_ONLY" == true ]]; then
+            build_args=(--target=//submodules/TgVoipWebrtc:TgVoipWebrtc)
+          else
+            build_args=(--outputBuildArtifactsPath=build/artifacts)
+          fi
           BAZELRC="$BAZEL_WORK_DIR/bazelrc" python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             --overrideBazelVersion \
@@ -166,7 +178,7 @@ jobs:
             --codesigningInformationPath="build-system/fake-codesigning" \
             --configuration="$IOGRAM_BUILD_CONFIGURATION" \
             --buildNumber="$BUILD_NUMBER" \
-            --outputBuildArtifactsPath="build/artifacts"
+            "${build_args[@]}"
 
           if [ -f build/artifacts/Telegram.ipa ]; then
             mv build/artifacts/Telegram.ipa build/artifacts/iOGram.ipa
@@ -174,6 +186,7 @@ jobs:
           ls -lh build/artifacts
 
       - name: Upload .ipa artifact
+        if: ${{ !inputs.webrtc_only }}
         uses: actions/upload-artifact@v4
         with:
           name: iOGram-${{ env.BUILD_NUMBER }}
@@ -221,7 +234,12 @@ jobs:
             "$bazel" --output_user_root="$IOGRAM_BAZEL_WORK_DIR/output" shutdown
           fi
           # Only the scratch root created by this job. The IPA and disk cache are siblings elsewhere.
-          rm -rf -- "$bazel_work_dir"
+          if ! rm -rf -- "$bazel_work_dir"; then
+            # Bazel's Rust build scripts can leave read-only output directories.
+            if ! sudo rm -rf -- "$bazel_work_dir"; then
+              echo '::warning::Could not fully remove Bazel output; checking remaining space for the cache.'
+            fi
+          fi
 
           echo 'Disk space before Bazel cache save'
           df -h "$RUNNER_TEMP"
